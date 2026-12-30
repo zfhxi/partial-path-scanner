@@ -1,6 +1,6 @@
 from clouddrive import CloudDriveClient, CloudDriveFileSystem
 from celery import Celery
-from alist import AlistClient, AlistFileSystem
+from openlist import OpenlistClient, OpenlistFileSystem
 from threading import Timer
 import time
 import os
@@ -21,9 +21,9 @@ class FlaskStorageClientWrapper(object):
         if self.provider == 'clouddrive2':
             self.client = CloudDriveClient(self.host, self.username, self.password)
             self.fs = CloudDriveFileSystem(self.client)
-        elif self.provider == 'alist':
-            self.client = AlistClient(self.host, self.username, self.password)
-            self.fs = AlistFileSystem(self.client)
+        elif self.provider == 'openlist':
+            self.client = OpenlistClient(self.host, self.username, self.password)
+            self.fs = OpenlistFileSystem(self.client)
         else:
             raise NotImplementedError(f"The function connect_fs not implemented for provider {self.provider}")
         logger.info(f"已连接到{self.provider}[{self.host}]！")
@@ -51,7 +51,7 @@ class FlaskStorageClientWrapper(object):
     def is_dir(self, *args, **kwargs):
         if self.provider == 'clouddrive2':
             return self.attr(*args, **kwargs)['isDirectory']
-        elif self.provider == 'alist':
+        elif self.provider == 'openlist':
             return self.attr(*args, **kwargs)['is_dir']
         else:
             raise NotImplementedError(f"The function is_dir not implemented for provider {self.provider}")

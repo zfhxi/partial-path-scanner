@@ -1,5 +1,6 @@
-python-alist==0.0.13.6
-clouddrive==0.0.12.7.1
+setuptools==67.6.1
+python-openlist==0.0.1
+python-clouddrive2==2.0.8.1.2
 coloredlogs==15.0.1
 Flask==3.1.0
 PlexAPI==4.16.0

@@ -39,6 +39,9 @@ class BaseConfig(object):
         # Celery
         celery_broker_db = read_deepvalue(self._config, 'databases', 'redis', 'celery_broker_db')
         celery_result_db = read_deepvalue(self._config, 'databases', 'redis', 'celery_result_db')
+        celery_worker_concurrency = max(
+            0, int(read_deepvalue(self._config, 'databases', 'redis', 'celery_worker_concurrency') or 0)
+        )
         self.CELERY_BROKER_URL = (
             f'redis://{redis_username}:{redis_password}@{redis_host}:{redis_port}/{celery_broker_db}'
         )
@@ -53,6 +56,7 @@ class BaseConfig(object):
                 broker_connection_retry_on_startup=True,
                 task_ignore_result=False,
                 task_track_started=True,
+                worker_concurrency=None if celery_worker_concurrency == 0 else celery_worker_concurrency,
                 worker_pool_restarts=True,  # refer to https://github.com/celery/celery/issues/8966
                 broker_heartbeat=10,
                 broker_connection_timeout=15,

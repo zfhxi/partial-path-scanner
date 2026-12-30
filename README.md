@@ -113,6 +113,10 @@ services:
       - ./config:/app/config
       - ./log:/app/log
       - /mnt/user/00Media/STRM:/mnt/user/00Media/STRM # strm生成目录的映射
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
     depends_on:
       - pps-redis
   pps-redis:

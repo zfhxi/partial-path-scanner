@@ -30,6 +30,7 @@ databases:
         # celery配置
         celery_broker_db: 1
         celery_result_db: 1
+        celery_worker_concurrency: 0 # 0表示使用默认值，系统的 CPU 核心数
     sqlite:
         path: "app.sqlite" # /config路径下的sqlite数据库文件路径
         pool_timeout: 10 # 连接超时时间
