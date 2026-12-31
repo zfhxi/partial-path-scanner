@@ -522,6 +522,51 @@ function flushAsync() {
     return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function createFakeTimers() {
+    let now = 0;
+    let nextId = 1;
+    const timers = new Map();
+    return {
+        setTimeout(callback, delay = 0, ...args) {
+            const id = nextId;
+            nextId += 1;
+            timers.set(id, {
+                callback,
+                args,
+                due: now + Math.max(0, Number(delay) || 0),
+            });
+            return id;
+        },
+        clearTimeout(id) {
+            timers.delete(id);
+        },
+        tick(ms) {
+            const target = now + Math.max(0, Number(ms) || 0);
+            while (true) {
+                let next = null;
+                for (const [id, timer] of timers) {
+                    if (
+                        timer.due <= target &&
+                        (!next ||
+                            timer.due < next.timer.due ||
+                            (timer.due === next.timer.due && id < next.id))
+                    ) {
+                        next = { id, timer };
+                    }
+                }
+                if (!next) break;
+                timers.delete(next.id);
+                now = next.timer.due;
+                next.timer.callback(...next.timer.args);
+            }
+            now = target;
+        },
+        pendingCount() {
+            return timers.size;
+        },
+    };
+}
+
 function deepClone(value) {
     return JSON.parse(JSON.stringify(value));
 }
@@ -827,6 +872,31 @@ function createRowsEditor(parent, field, columns) {
     return editor;
 }
 
+function createConnectionScope(tag, attributes, target) {
+    const scope = makeElement(tag, {
+        ...attributes,
+        'data-connection-scope': target,
+    });
+    const button = makeElement(
+        'button',
+        {
+            type: 'button',
+            class: 'btn btn-secondary btn--sm settings-connection-test',
+            'data-connection-test': target,
+        },
+    );
+    button.innerHTML =
+        '<span data-connection-test-label="">测试连通性</span>';
+    const result = makeElement('div', {
+        class: 'settings-connection-result',
+        'data-connection-result': target,
+        hidden: '',
+    });
+    scope.appendChild(button);
+    scope.appendChild(result);
+    return { scope, button, result };
+}
+
 function createSettingsDom(section = 'general') {
     const root = makeElement('main', {
         class: 'main-panel',
@@ -911,9 +981,12 @@ function createSettingsDom(section = 'general') {
         select: true,
         options: ['clouddrive2', 'openlist'],
     }).control.setAttribute('data-provider-select', '');
-    const cloudDrive = makeElement('div', {
+    const connectionControls = {};
+    const cloudDriveScope = createConnectionScope('div', {
         'data-provider-panel': 'clouddrive2',
-    });
+    }, 'clouddrive2');
+    const cloudDrive = cloudDriveScope.scope;
+    connectionControls.clouddrive2 = cloudDriveScope;
     createField(cloudDrive, 'storage_providers.clouddrive2.host');
     createField(cloudDrive, 'storage_providers.clouddrive2.username');
     createField(cloudDrive, 'storage_providers.clouddrive2.password', {
@@ -923,10 +996,12 @@ function createSettingsDom(section = 'general') {
     });
     createField(cloudDrive, 'storage_providers.clouddrive2.timeout', { type: 'number' });
     storage.appendChild(cloudDrive);
-    const openList = makeElement('div', {
+    const openListScope = createConnectionScope('div', {
         'data-provider-panel': 'openlist',
         hidden: '',
-    });
+    }, 'openlist');
+    const openList = openListScope.scope;
+    connectionControls.openlist = openListScope;
     createField(openList, 'storage_providers.openlist.host');
     createField(openList, 'storage_providers.openlist.username');
     createField(openList, 'storage_providers.openlist.password', {
@@ -936,6 +1011,10 @@ function createSettingsDom(section = 'general') {
     });
     createField(openList, 'storage_providers.openlist.timeout', { type: 'number' });
     storage.appendChild(openList);
+
+    const redisScope = createConnectionScope('article', {}, 'redis');
+    const redis = redisScope.scope;
+    connectionControls.redis = redisScope;
     [
         ['databases.redis.host', 'text'],
         ['databases.redis.port', 'number'],
@@ -945,16 +1024,24 @@ function createSettingsDom(section = 'general') {
         ['databases.redis.celery_broker_db', 'number'],
         ['databases.redis.celery_result_db', 'number'],
         ['databases.redis.celery_worker_concurrency', 'number'],
-        ['databases.sqlite.path', 'text'],
-        ['databases.sqlite.pool_timeout', 'number'],
-        ['databases.sqlite.pool_size', 'number'],
-    ].forEach(([field, type]) => createField(storage, field, { type }));
-    createField(storage, 'databases.redis.password', {
+    ].forEach(([field, type]) => createField(redis, field, { type }));
+    createField(redis, 'databases.redis.password', {
         type: 'password',
         secret: true,
         clearSecret: 'databases.redis.password',
     });
-    createField(storage, 'databases.redis.pool_enabled', { switch: true });
+    createField(redis, 'databases.redis.pool_enabled', { switch: true });
+    storage.appendChild(redis);
+
+    const sqliteScope = createConnectionScope('article', {}, 'sqlite');
+    const sqlite = sqliteScope.scope;
+    connectionControls.sqlite = sqliteScope;
+    [
+        ['databases.sqlite.path', 'text'],
+        ['databases.sqlite.pool_timeout', 'number'],
+        ['databases.sqlite.pool_size', 'number'],
+    ].forEach(([field, type]) => createField(sqlite, field, { type }));
+    storage.appendChild(sqlite);
     form.appendChild(storage);
 
     const media = makeElement('div', {
@@ -964,10 +1051,13 @@ function createSettingsDom(section = 'general') {
     const conflict = makeElement('div', { 'data-emby-conflict': '', hidden: '' });
     media.appendChild(conflict);
     ['plex', 'emby', 'embystrm'].forEach((server, index) => {
-        createField(media, `media_servers.${server}.enabled`, { switch: true });
-        createField(media, `media_servers.${server}.host`);
+        const serverScope = createConnectionScope('article', {}, server);
+        const serverCard = serverScope.scope;
+        connectionControls[server] = serverScope;
+        createField(serverCard, `media_servers.${server}.enabled`, { switch: true });
+        createField(serverCard, `media_servers.${server}.host`);
         createField(
-            media,
+            serverCard,
             `media_servers.${server}.${index === 0 ? 'token' : 'api_key'}`,
             {
                 type: 'password',
@@ -975,33 +1065,35 @@ function createSettingsDom(section = 'general') {
                 clearSecret: `media_servers.${server}.${index === 0 ? 'token' : 'api_key'}`,
             },
         );
-        createField(media, `media_servers.${server}.isfile_based_scanning`, {
+        createField(serverCard, `media_servers.${server}.isfile_based_scanning`, {
             switch: true,
         });
-        createField(media, `media_servers.${server}.path_mapping.enabled`, {
+        createField(serverCard, `media_servers.${server}.path_mapping.enabled`, {
             switch: true,
         });
         createRowsEditor(
-            media,
+            serverCard,
             `media_servers.${server}.path_mapping.rules`,
             ['from', 'to'],
         );
+        media.appendChild(serverCard);
     });
-    createRowsEditor(media, 'media_servers.embystrm.strm.root_mapping', [
+    const embystrmCard = connectionControls.embystrm.scope;
+    createRowsEditor(embystrmCard, 'media_servers.embystrm.strm.root_mapping', [
         'src',
         'dest',
         'mount',
     ]);
-    createTokenEditor(media, 'media_servers.embystrm.strm.video_exts', 'extension');
-    createTokenEditor(media, 'media_servers.embystrm.strm.metadata_exts', 'extension');
-    createField(media, 'media_servers.embystrm.strm.max_workers', { type: 'number' });
+    createTokenEditor(embystrmCard, 'media_servers.embystrm.strm.video_exts', 'extension');
+    createTokenEditor(embystrmCard, 'media_servers.embystrm.strm.metadata_exts', 'extension');
+    createField(embystrmCard, 'media_servers.embystrm.strm.max_workers', { type: 'number' });
     [
         'enable_copy_metadata',
         'enable_clean_invalid_strm',
         'enable_clean_invalid_folders',
         'enable_clean_invalid_metadata',
     ].forEach((name) => {
-        createField(media, `media_servers.embystrm.strm.${name}`, { switch: true });
+        createField(embystrmCard, `media_servers.embystrm.strm.${name}`, { switch: true });
     });
     form.appendChild(media);
 
@@ -1073,6 +1165,42 @@ function createSettingsDom(section = 'general') {
     root.appendChild(pendingBanner);
     root.appendChild(effectBadge);
     root.appendChild(saveResult);
+
+    const restartStatus = makeElement(
+        'span',
+        {
+            class: 'settings-restart-status',
+            'data-restart-status': '',
+            role: 'status',
+            hidden: '',
+        },
+        [],
+        { textContent: '服务正在重启，等待重新连接…' },
+    );
+    const restartButton = makeElement(
+        'button',
+        {
+            type: 'button',
+            class: 'btn btn-secondary settings-restart-button',
+            'data-settings-action': 'restart-service',
+            'data-restart-button': '',
+            title: '重启服务',
+        },
+        [
+            makeElement('span', {
+                class: 'settings-restart-button__dot',
+                'aria-hidden': 'true',
+            }),
+            makeElement(
+                'span',
+                { 'data-restart-label': '' },
+                [],
+                { textContent: '重启服务' },
+            ),
+        ],
+    );
+    root.appendChild(restartStatus);
+    root.appendChild(restartButton);
 
     if (section !== 'backup') {
         root.appendChild(
@@ -1173,6 +1301,9 @@ function createSettingsDom(section = 'general') {
         resetChanges,
         resetError,
         resetConfirm,
+        restartButton,
+        restartStatus,
+        connectionControls,
     };
 }
 
@@ -1187,9 +1318,14 @@ function createSettingsHarness(options = {}) {
     const fetchCalls = [];
     const objectUrls = [];
     const revokedUrls = [];
+    const locationAssignments = [];
     let lifecycle = null;
     let fetchImpl = options.fetch;
     let confirmResult = true;
+    const timerApi = options.timers || {
+        setTimeout,
+        clearTimeout,
+    };
     const apiHandler =
         options.api ||
         ((url) => {
@@ -1264,13 +1400,15 @@ function createSettingsHarness(options = {}) {
         document,
         location: {
             href: `http://localhost/?page=settings&section=${section}`,
-            assign() {},
+            assign(url) {
+                locationAssignments.push(String(url));
+            },
         },
         URL: UrlClass,
-        setTimeout,
-        clearTimeout,
+        setTimeout: timerApi.setTimeout,
+        clearTimeout: timerApi.clearTimeout,
         requestAnimationFrame(callback) {
-            return setTimeout(callback, 0);
+            return timerApi.setTimeout(callback, 0);
         },
     };
     const context = {
@@ -1281,8 +1419,8 @@ function createSettingsHarness(options = {}) {
         Blob,
         AbortController,
         console,
-        setTimeout,
-        clearTimeout,
+        setTimeout: timerApi.setTimeout,
+        clearTimeout: timerApi.clearTimeout,
         fetch: async (url, fetchOptions = {}) => {
             fetchCalls.push({ url, ...fetchOptions });
             if (!fetchImpl) throw new Error('fetch was not configured');
@@ -1302,6 +1440,7 @@ function createSettingsHarness(options = {}) {
         fetchCalls,
         objectUrls,
         revokedUrls,
+        locationAssignments,
         get lifecycle() {
             return lifecycle;
         },
@@ -2091,6 +2230,30 @@ async function testDynamicEditorsMediaConflictAndValidation() {
     harness.unmount();
 }
 
+function makeJsonResponse(status, payload, options = {}) {
+    const headers = new Map();
+    Object.entries(options.headers || {}).forEach(([name, value]) => {
+        headers.set(name.toLowerCase(), String(value));
+    });
+    return {
+        status,
+        ok: status >= 200 && status < 300,
+        redirected: Boolean(options.redirected),
+        url: options.url || 'http://localhost/settings/config/',
+        headers: {
+            get(name) {
+                return headers.get(String(name).toLowerCase()) ?? null;
+            },
+        },
+        async json() {
+            return payload;
+        },
+        async text() {
+            return typeof payload === 'string' ? payload : JSON.stringify(payload);
+        },
+    };
+}
+
 function makeBlobResponse(status, payload, options = {}) {
     const headers = new Map(Object.entries(options.headers || {}));
     const blob = new Blob(['yaml: content'], { type: 'application/yaml' });
@@ -2400,6 +2563,522 @@ async function testBackupsResetAndExports() {
     assert.equal(harness.revokedUrls.length, 1);
 }
 
+async function settleAsync() {
+    await flushAsync();
+    await flushAsync();
+    await flushAsync();
+}
+
+function makeRestartSuccessResponse() {
+    return makeJsonResponse(
+        200,
+        {
+            status: 'success',
+            message: '服务正在重启，预计数秒内恢复...',
+            data: {
+                strategy: 'container_sigterm',
+                delay_seconds: 0.8,
+                previous_loaded_version: 'v1',
+            },
+        },
+        { url: 'http://localhost/settings/restart/' },
+    );
+}
+
+async function testRestartConfirmationPollingAndRecovery() {
+    const timers = createFakeTimers();
+    let configPolls = 0;
+    const harness = createSettingsHarness({
+        section: 'general',
+        timers,
+        api(url) {
+            if (url === '/settings/config/') {
+                return Promise.resolve(
+                    makeConfigResponse({
+                        pending_restart: true,
+                        pending_restart_fields: ['flask.port'],
+                    }),
+                );
+            }
+            throw new Error(`Unexpected API request: ${url}`);
+        },
+    });
+    harness.setFetch(async (url, options) => {
+        if (url === '/settings/restart/') {
+            assert.equal(options.method, 'POST');
+            assert.equal(options.credentials, 'same-origin');
+            return makeRestartSuccessResponse();
+        }
+        if (url === '/settings/config/') {
+            configPolls += 1;
+            assert.equal(options.method, 'GET');
+            assert.equal(options.credentials, 'same-origin');
+            assert.equal(options.cache, 'no-store');
+            if (configPolls === 1) throw new TypeError('network unavailable');
+            if (configPolls === 2) {
+                return makeJsonResponse(502, {
+                    status: 'error',
+                    message: 'bad gateway',
+                });
+            }
+            if (configPolls === 3) {
+                return makeJsonResponse(503, {
+                    status: 'error',
+                    message: 'service unavailable',
+                });
+            }
+            if (configPolls === 4) {
+                return makeJsonResponse(504, {
+                    status: 'error',
+                    message: 'gateway timeout',
+                });
+            }
+            return makeJsonResponse(
+                200,
+                makeConfigResponse({
+                    pending_restart: false,
+                    pending_restart_fields: [],
+                    loaded_version: 'v2',
+                    disk_version: 'v2',
+                }),
+            );
+        }
+        throw new Error(`Unexpected fetch request: ${url}`);
+    });
+
+    harness.mount();
+    await settleAsync();
+    const { root, restartButton, restartStatus, pendingBanner } = harness.dom;
+    const resetButton = root.querySelector(
+        '[data-settings-action="reset-default"]',
+    );
+    assert.ok(restartButton);
+    assert.ok(resetButton);
+    assert.equal(restartButton.classList.contains('btn-secondary'), true);
+    assert.ok(root.children.indexOf(restartButton) < root.children.indexOf(resetButton));
+    assert.equal(restartButton.classList.contains('is-restart-pending'), true);
+    assert.match(restartButton.getAttribute('title'), /待重启/);
+
+    const hostInput = root.querySelector('[data-setting="flask.host"]');
+    hostInput.value = '127.0.0.1';
+    hostInput.dispatchEvent({ type: 'input' });
+    assert.match(root.querySelector('[data-dirty-label]').textContent, /未保存/);
+
+    harness.setConfirmResult(false);
+    restartButton.click();
+    await settleAsync();
+    assert.equal(harness.confirms.length, 1);
+    assert.match(harness.confirms[0].message, /短暂中断/);
+    assert.match(
+        harness.confirms[0].message,
+        /当前表单存在未保存改动，重启不会自动保存/,
+    );
+    assert.equal(harness.fetchCalls.length, 0);
+    assert.equal(restartButton.disabled, false);
+
+    harness.setConfirmResult(true);
+    restartButton.click();
+    await settleAsync();
+    assert.equal(harness.confirms.length, 2);
+    assert.equal(harness.fetchCalls.length, 1);
+    assert.equal(harness.fetchCalls[0].url, '/settings/restart/');
+    assert.equal(restartButton.disabled, true);
+    assert.equal(restartButton.classList.contains('is-restarting'), true);
+    assert.equal(restartButton.classList.contains('is-restart-pending'), false);
+    assert.equal(restartStatus.hidden, false);
+    assert.equal(restartStatus.textContent, '服务正在重启，等待重新连接…');
+    assert.match(restartButton.textContent, /等待重连/);
+
+    for (let step = 0; step < 5; step += 1) {
+        timers.tick(step === 0 ? 1500 : 1000);
+        await settleAsync();
+    }
+
+    assert.equal(configPolls, 5);
+    assert.equal(harness.toasts.at(-1).message, '服务已重启，新配置已生效');
+    assert.equal(restartButton.disabled, false);
+    assert.equal(restartButton.classList.contains('is-restarting'), false);
+    assert.equal(restartButton.classList.contains('is-restart-pending'), false);
+    assert.equal(restartStatus.hidden, true);
+    assert.equal(pendingBanner.hidden, true);
+    assert.equal(root.querySelector('[data-loaded-version]').textContent, 'v2');
+    assert.equal(timers.pendingCount(), 0);
+    harness.unmount();
+}
+
+async function testRestartRedirectsToLoginWhenSessionExpires() {
+    const timers = createFakeTimers();
+    const harness = createSettingsHarness({
+        section: 'general',
+        timers,
+        api(url) {
+            if (url === '/settings/config/') {
+                return Promise.resolve(makeConfigResponse());
+            }
+            throw new Error(`Unexpected API request: ${url}`);
+        },
+    });
+    harness.setFetch(async (url) => {
+        if (url === '/settings/restart/') return makeRestartSuccessResponse();
+        if (url === '/settings/config/') {
+            return makeJsonResponse(
+                302,
+                '',
+                {
+                    headers: { Location: '/auth/login/' },
+                    url: 'http://localhost/settings/config/',
+                },
+            );
+        }
+        throw new Error(`Unexpected fetch request: ${url}`);
+    });
+
+    harness.mount();
+    await settleAsync();
+    harness.dom.restartButton.click();
+    await settleAsync();
+    timers.tick(1500);
+    await settleAsync();
+
+    assert.equal(harness.locationAssignments.length, 1);
+    assert.match(harness.locationAssignments[0], /\/auth\/login\/$/);
+    assert.equal(harness.toasts.at(-1).message, '服务已重启，请重新登录');
+    assert.equal(harness.dom.restartButton.disabled, false);
+    assert.equal(timers.pendingCount(), 0);
+
+    const fetchCount = harness.fetchCalls.length;
+    timers.tick(10000);
+    await settleAsync();
+    assert.equal(harness.fetchCalls.length, fetchCount);
+    harness.unmount();
+}
+
+async function testRestartPollingTimesOutAt45Seconds() {
+    const timers = createFakeTimers();
+    let pollSignal = null;
+    const harness = createSettingsHarness({
+        section: 'general',
+        timers,
+        api(url) {
+            if (url === '/settings/config/') {
+                return Promise.resolve(makeConfigResponse());
+            }
+            throw new Error(`Unexpected API request: ${url}`);
+        },
+    });
+    harness.setFetch((url, options) => {
+        if (url === '/settings/restart/') {
+            return Promise.resolve(makeRestartSuccessResponse());
+        }
+        if (url === '/settings/config/') {
+            pollSignal = options.signal;
+            return new Promise((_resolve, reject) => {
+                options.signal.addEventListener('abort', () => {
+                    const error = new Error('aborted');
+                    error.name = 'AbortError';
+                    reject(error);
+                });
+            });
+        }
+        return Promise.reject(new Error(`Unexpected fetch request: ${url}`));
+    });
+
+    harness.mount();
+    await settleAsync();
+    harness.dom.restartButton.click();
+    await settleAsync();
+    timers.tick(1500);
+    await settleAsync();
+    assert.ok(pollSignal);
+    assert.equal(pollSignal.aborted, false);
+
+    timers.tick(43499);
+    assert.equal(harness.toasts.length, 0);
+    assert.equal(timers.pendingCount(), 1);
+    timers.tick(1);
+    await settleAsync();
+
+    assert.equal(pollSignal.aborted, true);
+    assert.equal(
+        harness.toasts.at(-1).message,
+        '等待重连超时；如刚修改了监听地址或端口，请刷新或访问新地址',
+    );
+    assert.equal(harness.dom.restartButton.disabled, false);
+    assert.equal(
+        harness.dom.restartButton.classList.contains('is-restart-pending'),
+        true,
+    );
+    assert.equal(harness.dom.restartStatus.hidden, true);
+    assert.equal(timers.pendingCount(), 0);
+
+    const fetchCount = harness.fetchCalls.length;
+    timers.tick(10000);
+    await settleAsync();
+    assert.equal(harness.fetchCalls.length, fetchCount);
+    harness.unmount();
+}
+
+async function testUnmountAbortsRestartPollingAndClearsTimers() {
+    const timers = createFakeTimers();
+    let pollSignal = null;
+    const harness = createSettingsHarness({
+        section: 'general',
+        timers,
+        api(url) {
+            if (url === '/settings/config/') {
+                return Promise.resolve(makeConfigResponse());
+            }
+            throw new Error(`Unexpected API request: ${url}`);
+        },
+    });
+    harness.setFetch((url, options) => {
+        if (url === '/settings/restart/') {
+            return Promise.resolve(makeRestartSuccessResponse());
+        }
+        if (url === '/settings/config/') {
+            pollSignal = options.signal;
+            return new Promise((_resolve, reject) => {
+                options.signal.addEventListener('abort', () => {
+                    const error = new Error('aborted');
+                    error.name = 'AbortError';
+                    reject(error);
+                });
+            });
+        }
+        return Promise.reject(new Error(`Unexpected fetch request: ${url}`));
+    });
+
+    harness.mount();
+    await settleAsync();
+    harness.dom.restartButton.click();
+    await settleAsync();
+    timers.tick(1500);
+    await settleAsync();
+    assert.ok(pollSignal);
+    assert.equal(timers.pendingCount(), 1);
+
+    harness.unmount();
+    assert.equal(pollSignal.aborted, true);
+    assert.equal(timers.pendingCount(), 0);
+    const fetchCount = harness.fetchCalls.length;
+    timers.tick(60000);
+    await settleAsync();
+    assert.equal(harness.fetchCalls.length, fetchCount);
+    assert.equal(harness.locationAssignments.length, 0);
+}
+
+async function testConnectionTestCollectsValuesLoadingAndResultStates() {
+    const pending = [];
+    const testPayloads = [];
+    const harness = createSettingsHarness({
+        section: 'storage',
+        api(url, options) {
+            if (url === '/settings/config/') {
+                return Promise.resolve(makeConfigResponse());
+            }
+            if (url === '/settings/test-connection/') {
+                testPayloads.push(plain(options.body));
+                return new Promise((resolve) => pending.push(resolve));
+            }
+            throw new Error(`Unexpected API request: ${url}`);
+        },
+    });
+    harness.mount();
+    await settleAsync();
+
+    const controls = harness.dom.connectionControls.clouddrive2;
+    const scope = controls.scope;
+    const host = scope.querySelector(
+        '[data-setting="storage_providers.clouddrive2.host"]',
+    );
+    const username = scope.querySelector(
+        '[data-setting="storage_providers.clouddrive2.username"]',
+    );
+    const password = scope.querySelector(
+        '[data-setting="storage_providers.clouddrive2.password"]',
+    );
+    const timeout = scope.querySelector(
+        '[data-setting="storage_providers.clouddrive2.timeout"]',
+    );
+    host.value = 'http://unsaved-cd2:19798';
+    username.value = 'unsaved-user';
+    password.value = 'unsaved-secret';
+    timeout.value = '3.5';
+
+    controls.button.click();
+    await settleAsync();
+
+    assert.equal(controls.button.disabled, true);
+    assert.equal(controls.button.getAttribute('aria-busy'), 'true');
+    assert.equal(controls.button.textContent, '测试中…');
+    assert.equal(controls.result.hidden, false);
+    assert.equal(controls.result.classList.contains('is-loading'), true);
+    assert.match(controls.result.textContent, /正在测试连通性/);
+    assert.deepEqual(testPayloads[0], {
+        target: 'clouddrive2',
+        values: {
+            'storage_providers.clouddrive2.host': 'http://unsaved-cd2:19798',
+            'storage_providers.clouddrive2.username': 'unsaved-user',
+            'storage_providers.clouddrive2.password': 'unsaved-secret',
+            'storage_providers.clouddrive2.timeout': 3.5,
+        },
+        clear_secrets: [],
+    });
+
+    pending.shift()({
+        status: 'success',
+        message: '连接成功（12 ms）',
+        data: {
+            target: 'clouddrive2',
+            ok: true,
+            latency_ms: 12,
+            detail: 'CloudDrive2 gRPC 连接正常',
+        },
+    });
+    await settleAsync();
+
+    assert.equal(controls.button.disabled, false);
+    assert.equal(controls.button.textContent, '测试连通性');
+    assert.equal(controls.result.hidden, false);
+    assert.equal(controls.result.classList.contains('is-success'), true);
+    assert.match(controls.result.textContent, /连接正常 · 12 ms/);
+    assert.match(controls.result.textContent, /CloudDrive2 gRPC 连接正常/);
+    assert.equal(harness.toasts.at(-1).type, 'success');
+
+    const clearSecret = scope.querySelector(
+        '[data-clear-secret="storage_providers.clouddrive2.password"]',
+    );
+    clearSecret.checked = true;
+    clearSecret.dispatchEvent({ type: 'change' });
+    assert.equal(controls.result.hidden, true);
+    assert.equal(controls.result.classList.contains('is-success'), false);
+
+    controls.button.click();
+    await settleAsync();
+    assert.equal(
+        Object.prototype.hasOwnProperty.call(
+            testPayloads[1].values,
+            'storage_providers.clouddrive2.password',
+        ),
+        false,
+    );
+    assert.deepEqual(testPayloads[1].clear_secrets, [
+        'storage_providers.clouddrive2.password',
+    ]);
+
+    pending.shift()({
+        status: 'error',
+        message: 'CloudDrive2 认证失败，请检查用户名或密码',
+        data: {
+            target: 'clouddrive2',
+            ok: false,
+            latency_ms: 18,
+            detail: 'CloudDrive2 认证失败，请检查用户名或密码',
+        },
+    });
+    await settleAsync();
+    assert.equal(controls.result.classList.contains('is-error'), true);
+    assert.match(controls.result.textContent, /连接失败 · 18 ms/);
+    assert.match(controls.result.textContent, /认证失败/);
+    assert.equal(harness.toasts.at(-1).type, 'error');
+
+    host.value = 'http://another-cd2:19798';
+    host.dispatchEvent({ type: 'input' });
+    assert.equal(controls.result.hidden, true);
+    assert.equal(controls.result.classList.contains('is-error'), false);
+    harness.unmount();
+}
+
+async function testConnectionTestAbortsInFlightOnEditAndUnmount() {
+    const signals = [];
+    const harness = createSettingsHarness({
+        section: 'media',
+        api(url, options) {
+            if (url === '/settings/config/') {
+                return Promise.resolve(makeConfigResponse());
+            }
+            if (url === '/settings/test-connection/') {
+                signals.push(options.signal);
+                return new Promise((_resolve, reject) => {
+                    options.signal.addEventListener('abort', () => {
+                        const error = new Error('aborted');
+                        error.name = 'AbortError';
+                        reject(error);
+                    });
+                });
+            }
+            throw new Error(`Unexpected API request: ${url}`);
+        },
+    });
+    harness.mount();
+    await settleAsync();
+
+    const controls = harness.dom.connectionControls.plex;
+    const host = controls.scope.querySelector(
+        '[data-setting="media_servers.plex.host"]',
+    );
+    controls.button.click();
+    await settleAsync();
+    assert.ok(signals[0]);
+    assert.equal(signals[0].aborted, false);
+    assert.equal(controls.result.hidden, false);
+
+    host.value = 'http://changed-plex:32400';
+    host.dispatchEvent({ type: 'input' });
+    await settleAsync();
+    assert.equal(signals[0].aborted, true);
+    assert.equal(controls.result.hidden, true);
+    assert.equal(controls.button.disabled, false);
+
+    controls.button.click();
+    await settleAsync();
+    assert.equal(signals.length, 2);
+    assert.equal(signals[1].aborted, false);
+    harness.unmount();
+    assert.equal(signals[1].aborted, true);
+}
+
+async function testConnectionTestShowsValidationErrorAndReleasesButton() {
+    const harness = createSettingsHarness({
+        section: 'storage',
+        api(url) {
+            if (url === '/settings/config/') {
+                return Promise.resolve(makeConfigResponse());
+            }
+            if (url === '/settings/test-connection/') {
+                const error = new Error('配置校验失败');
+                error.status = 400;
+                error.payload = {
+                    status: 'error',
+                    message: '配置校验失败',
+                    data: {
+                        errors: {
+                            'storage_providers.openlist.host':
+                                '服务地址必须是有效的 HTTP(S) URL',
+                        },
+                    },
+                };
+                return Promise.reject(error);
+            }
+            throw new Error(`Unexpected API request: ${url}`);
+        },
+    });
+    harness.mount();
+    await settleAsync();
+
+    const controls = harness.dom.connectionControls.openlist;
+    controls.button.click();
+    await settleAsync();
+
+    assert.equal(controls.result.hidden, false);
+    assert.equal(controls.result.classList.contains('is-error'), true);
+    assert.match(controls.result.textContent, /服务地址必须是有效的 HTTP/);
+    assert.equal(harness.toasts.at(-1).type, 'error');
+    assert.match(harness.toasts.at(-1).message, /服务地址必须是有效的 HTTP/);
+    assert.equal(controls.button.disabled, false);
+    harness.unmount();
+}
+
 async function testUnmountAbortsRequestsAndRemovesListeners() {
     let capturedSignal = null;
     const harness = createSettingsHarness({
@@ -2443,6 +3122,13 @@ async function main() {
     await testSchedulerHydrationAndTokenEditors();
     await testDynamicEditorsMediaConflictAndValidation();
     await testBackupsResetAndExports();
+    await testRestartConfirmationPollingAndRecovery();
+    await testRestartRedirectsToLoginWhenSessionExpires();
+    await testRestartPollingTimesOutAt45Seconds();
+    await testUnmountAbortsRestartPollingAndClearsTimers();
+    await testConnectionTestCollectsValuesLoadingAndResultStates();
+    await testConnectionTestAbortsInFlightOnEditAndUnmount();
+    await testConnectionTestShowsValidationErrorAndReleasesButton();
     await testUnmountAbortsRequestsAndRemovesListeners();
     console.log('settings runtime tests: ok');
 }

@@ -487,7 +487,7 @@ Content-Type: application/json
 
 ## 系统设置 API
 
-系统设置页与以下全部接口都要求已登录会话。9 个 JSON / 附件接口统一使用
+系统设置页与以下全部接口都要求已登录会话。11 个 JSON / 附件接口统一使用
 `{"status": "success"|"error", "message": "...", "data": {...}}` 包装；密码校验失败和
 附件导出除外，具体响应见各端点。JSON 写接口为 `PUT`、`POST`、`DELETE`，浏览器携带
 `Origin`（或回退到 `Referer`）时必须与当前请求同源，否则返回 HTTP `403`；缺失这两个
@@ -587,6 +587,105 @@ GET /settings/config/
   `LOG_MAX_DB_MB`。
 - `env_readonly` 固定列出 `FLASK_DEBUG`、`UPDATE_MTIME_ON_STARTUP`、`UPDATE_MTIME_OF_ALL`、
   `RATELIMIT_STORAGE_URI`；URI 内的用户名和密码会脱敏。
+
+### 测试连接与媒体服务连通性
+
+```http
+POST /settings/test-connection/
+Content-Type: application/json
+```
+
+该接口要求已登录会话并校验同源 `Origin` / `Referer`。它可直接测试设置页当前尚未保存的
+表单值，但不会写入配置、创建业务数据或修改目标数据库：
+
+```json
+{
+  "target": "redis",
+  "values": {
+    "databases.redis.host": "redis.local",
+    "databases.redis.port": 6379,
+    "databases.redis.username": "default",
+    "databases.redis.password": "",
+    "databases.redis.db": 0,
+    "databases.redis.socket_timeout": 10
+  },
+  "clear_secrets": []
+}
+```
+
+`values` 可使用完整点号路径，也可使用与 `config.yaml` 相同的嵌套对象；只接受当前目标对应
+的字段。各目标允许的字段与探测方式如下：
+
+| `target` | 允许字段（省略前缀） | 探测与超时 |
+| --- | --- | --- |
+| `clouddrive2` | `storage_providers.clouddrive2.{host,username,password,timeout}` | 创建临时带超时 CloudDrive2 gRPC 客户端，登录后调用 `attr('/')`；超时取 `min(timeout, 8)` 秒，结束后立即 `close()` |
+| `openlist` | `storage_providers.openlist.{host,username,password,timeout}` | 临时 OpenList 客户端登录并访问 `/api/me`；未填写用户名时调用公共 `ping`；HTTP 超时 `8` 秒，独立会话用完即关闭 |
+| `redis` | `databases.redis.{host,port,username,password,db,socket_timeout}` | 创建临时 Redis 客户端并执行 `PING`；连接与读取超时均固定为 `5` 秒，结束后 `close()` |
+| `sqlite` | `databases.sqlite.path` | 相对路径基于配置目录解析；检查目录与文件权限及 SQLite 文件头，再以 `mode=ro`、`PRAGMA query_only=ON` 执行 `SELECT 1`，不创建数据库且不改表结构或数据 |
+| `plex` | `media_servers.plex.{host,token}` | `GET <host>/library/sections`，请求头携带 `X-Plex-Token` 与 `Accept: application/json`，超时 `8` 秒；成功时返回媒体库数量 |
+| `emby` | `media_servers.emby.{host,api_key}` | `GET <host>/System/Info`，请求头携带 `X-Emby-Token` 与 `Accept: application/json`，超时 `8` 秒 |
+| `embystrm` | `media_servers.embystrm.{host,api_key}` | 与 `emby` 相同，独立使用 EmbyStrm 配置 |
+
+密码、Token 与 API Key 支持安全试算：
+
+- `values` 中留空或省略敏感字段且未列入 `clear_secrets` 时，后端沿用磁盘
+  `config.yaml` 中的已保存值；前端始终只拿到空值。
+- 将当前目标的敏感字段写入 `clear_secrets` 后，即使请求体同时携带非空值，也按空凭据探测；
+  非当前目标的字段不能出现在 `clear_secrets` 中。
+- `host`、端口、Redis DB、超时、SQLite 路径或 `target` 不合法时返回 HTTP `400`：
+
+```json
+{
+  "status": "error",
+  "message": "配置校验失败",
+  "data": {
+    "errors": {
+      "databases.redis.port": "databases.redis.port 必须在 1 到 65535 之间"
+    }
+  }
+}
+```
+
+探测成功返回 HTTP `200`：
+
+```json
+{
+  "status": "success",
+  "message": "连接成功（12 ms）",
+  "data": {
+    "target": "redis",
+    "ok": true,
+    "latency_ms": 12,
+    "detail": "Redis PING 正常"
+  }
+}
+```
+
+网络不可达、超时、认证失败或目标返回非成功状态属于业务探测失败，固定返回 HTTP `200`
+以便前端内联展示原因，不按未处理异常处理：
+
+```json
+{
+  "status": "error",
+  "message": "Plex Token 无效或无权限",
+  "data": {
+    "target": "plex",
+    "ok": false,
+    "latency_ms": 18,
+    "detail": "Plex Token 无效或无权限"
+  }
+}
+```
+
+Plex 与 Emby/EmbyStrm 的 `401` / `403` 会明确归为 Token 或 API Key 无效；其他非 `200`
+只返回安全的 HTTP 状态摘要。`latency_ms` 是本次真实探测耗时，包含连接、认证与轻量查询。
+
+脱敏规则：
+
+- 请求中的明文凭据不会写入配置、响应或日志；日志异常只记录 `target` 与异常类型。
+- 探测错误文案使用固定安全分类，不拼接底层异常原文、目标 URL 或服务端响应正文。
+- 若注入的探测结果仍包含已知敏感值或 HTTP(S) URL，服务会移除敏感值并脱敏
+  URL 内嵌的 `user:password@` 与敏感查询参数；响应中只会出现 `***`。
 
 ### 保存分组配置
 
@@ -825,14 +924,64 @@ Content-Disposition: attachment; filename="pps-config-full-YYYYMMDD-HHMMSS.yaml"
 }
 ```
 
+### 重启服务使待重启配置生效
+
+```http
+POST /settings/restart/
+```
+
+该接口要求已登录会话并校验同源 `Origin` / `Referer`，不需要请求体。服务会先刷新
+SQLite 日志队列，在返回响应后通过独立原生 OS 线程等待约 `0.8` 秒再执行重启，避免浏览器
+在服务退出前收不到 HTTP 响应：
+
+```json
+{
+  "status": "success",
+  "message": "服务正在重启，预计数秒内恢复...",
+  "data": {
+    "strategy": "container_sigterm",
+    "delay_seconds": 0.8,
+    "previous_loaded_version": "64位SHA-256"
+  }
+}
+```
+
+重启策略按以下顺序选择：
+
+1. `container_sigterm`：检测到 `/.dockerenv` 且 PID 1 为 `supervisord` 时，向 PID 1 发送
+   `SIGTERM`。镜像 `entrypoint` 使用 `exec supervisord` 保证其成为 PID 1；`supervisord`
+   会优雅停止 Web 与 Celery Worker 后退出容器，随后由 Docker 的 `restart: always` 或
+   `restart: unless-stopped` 自动拉起全新容器，使全部 B 类配置生效。
+2. `supervisorctl`：未运行在新镜像的容器 PID 1 模式下，但检测到 `supervisorctl`、
+   Supervisor 配置及控制 socket 时，执行 `supervisorctl restart all`，只重启受管 Web 与
+   Celery 进程而不停止容器。
+3. 自定义执行器：可通过 `app.config['RESTART_EXECUTOR']` 注入无参可调用对象，并通过
+   `app.config['RESTART_SCHEDULER']` 注入接收 `(executor, delay_seconds)` 的调度器（用于
+   测试或特殊托管环境）；`app.config['RESTART_STRATEGY']` 可覆盖响应中的策略名。
+
+若当前环境既不是容器内 `supervisord` PID 1，也没有可用的 Supervisor 控制通道，接口返回
+HTTP `503`，不会执行任何可能使服务停机的动作：
+
+```json
+{
+  "status": "error",
+  "message": "当前运行环境不支持安全重启服务：未检测到容器内 supervisord 或可用的 supervisorctl 控制通道，请在宿主机或容器平台手动重启。"
+}
+```
+
+调用方应预期连接短暂中断，并在请求成功后轮询 `GET /settings/config/`。前端会在约
+`45` 秒后超时；修改 `flask.host` 或 `flask.port` 后原地址可能不可达，需要刷新或访问新
+地址。修改管理员用户名、密码或 `flask.secret_key` 后需重新登录。
+
 ### 设置接口错误码
 
 | HTTP 状态码 | 场景 |
 | --- | --- |
-| `400` | JSON 结构错误、字段校验失败、未知字段、禁止清除必填凭据、备份文件名非法 |
+| `400` | JSON 结构错误、字段校验失败、未知字段、连通性测试目标或连接参数非法、禁止清除必填凭据、备份文件名非法 |
 | `403` | 跨源写请求、完整明文导出的管理员密码校验失败 |
 | `404` | 备份不存在、设置页面 `section` 无效 |
 | `500` | 配置文件 / 备份目录不可读写或热应用失败 |
+| `503` | 当前运行环境不支持自动安全重启，或重启调度器不可用 |
 
 ## 已移除或合并的旧接口
 

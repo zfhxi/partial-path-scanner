@@ -16,7 +16,12 @@ from app.utils.config_service import (
     ConfigWriteError,
     InvalidBackupNameError,
     MAX_AUTO_BACKUPS,
+    RESTART_DELAY_SECONDS,
+    RestartUnsupportedError,
+    flush_logs_for_restart,
     get_config_service,
+    resolve_restart_plan,
+    schedule_restart,
 )
 
 
@@ -201,6 +206,68 @@ def reset_defaults():
             return _success('默认配置预览生成成功', result)
         result = service.reset_defaults(payload.get('section'), preview=False)
         return _success('已恢复默认配置', result)
+
+    return _service_call(perform)
+
+
+@settings_bp.route('/restart/', methods=['POST'])
+@login_required
+@same_origin_required
+def restart_service():
+    app = current_app._get_current_object()
+    try:
+        snapshot = _service().get_snapshot()
+        strategy, executor = resolve_restart_plan(app)
+        try:
+            flush_logs_for_restart()
+        except Exception:
+            app.logger.warning(
+                '刷新日志队列失败，继续调度服务重启',
+                exc_info=True,
+            )
+        schedule_restart(app, executor, RESTART_DELAY_SECONDS)
+    except RestartUnsupportedError as exc:
+        return _error(str(exc), 503)
+    except ConfigServiceError as exc:
+        return _handle_service_error(exc)
+    except Exception:
+        app.logger.exception('调度服务重启失败')
+        return _error('调度服务重启失败，请稍后重试', 500)
+
+    return _success(
+        '服务正在重启，预计数秒内恢复...',
+        {
+            'strategy': strategy,
+            'delay_seconds': RESTART_DELAY_SECONDS,
+            'previous_loaded_version': snapshot.get('loaded_version'),
+        },
+    )
+
+
+@settings_bp.route('/test-connection/', methods=['POST'])
+@login_required
+@same_origin_required
+def test_connection():
+    def perform():
+        payload = _json_body()
+        result = _service().test_connection(
+            payload.get('target'),
+            payload.get('values', {}),
+            payload.get('clear_secrets', []),
+        )
+        if result['ok']:
+            return _success(
+                f'连接成功（{result["latency_ms"]} ms）',
+                result,
+            )
+        return (
+            jsonify(
+                status='error',
+                message=result['detail'],
+                data=result,
+            ),
+            200,
+        )
 
     return _service_call(perform)
 

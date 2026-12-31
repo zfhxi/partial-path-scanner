@@ -2263,6 +2263,75 @@ button {
     flex: 0 0 auto;
 }
 
+.settings-restart-button {
+    position: relative;
+}
+
+.settings-restart-button__dot {
+    display: none;
+    width: 7px;
+    height: 7px;
+    flex: 0 0 auto;
+    background: #d58a19;
+    border-radius: 999px;
+    box-shadow: 0 0 0 3px rgba(213, 138, 25, 0.16);
+}
+
+.settings-restart-button.is-restart-pending {
+    color: #7d4f08;
+    background: #fff7e4;
+    border-color: #e8c77d;
+    box-shadow: 0 8px 18px rgba(126, 82, 12, 0.12);
+}
+
+.settings-restart-button.is-restart-pending:hover {
+    background: #fff2d5;
+    border-color: #dcb45c;
+}
+
+.settings-restart-button.is-restart-pending .settings-restart-button__dot {
+    display: inline-block;
+    animation: settings-restart-pulse 1.8s ease-in-out infinite;
+}
+
+.settings-restart-button.is-restarting {
+    color: #7d4f08;
+    background: #fff7e4;
+    border-color: #e8c77d;
+}
+
+.settings-restart-status {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+    padding: 0 10px;
+    color: #7d4f08;
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.2;
+    white-space: nowrap;
+    background: #fff7e4;
+    border: 1px solid #e8c77d;
+    border-radius: 999px;
+}
+
+.settings-restart-status[hidden] {
+    display: none;
+}
+
+@keyframes settings-restart-pulse {
+    0%,
+    100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+
+    50% {
+        opacity: 0.55;
+        transform: scale(0.82);
+    }
+}
+
 .settings-restart-banner {
     display: flex;
     align-items: center;
@@ -2437,6 +2506,7 @@ button {
 
 .settings-section-card__head {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: 11px;
     margin-bottom: 16px;
@@ -2507,12 +2577,100 @@ button {
     margin-left: auto;
 }
 
+.settings-card-head-tools {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    max-width: 58%;
+    margin-left: auto;
+}
+
+.settings-section-card__head > .settings-card-head-tools {
+    flex: 0 1 auto;
+    max-width: 58%;
+}
+
+.settings-card-head-tools .settings-section-card__badge {
+    margin-left: 0;
+}
+
+.settings-connection-test {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.settings-connection-result {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    width: fit-content;
+    max-width: 100%;
+    min-height: 26px;
+    margin: -8px 0 14px;
+    padding: 5px 10px;
+    color: #0d7258;
+    font-size: 10.5px;
+    font-weight: 680;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    background: var(--mint-soft);
+    border: 1px solid rgba(13, 114, 88, 0.2);
+    border-radius: 999px;
+}
+
+.settings-connection-result.is-loading {
+    color: #5d6e66;
+    background: #f2f5f2;
+    border-color: var(--line);
+}
+
+.settings-connection-result.is-error {
+    color: #9d3c34;
+    background: var(--danger-soft);
+    border-color: #f0d1cd;
+}
+
 .settings-form-grid {
     gap: 14px 16px;
 }
 
 .settings-form-grid .form-field {
     gap: 6px;
+}
+
+.settings-form-grid .form-field > .form-label,
+.settings-form-grid .form-field > .form-label-row {
+    display: flex;
+    align-items: center;
+    min-height: 24px;
+    line-height: 1.25;
+}
+
+.settings-form-grid .form-field > .form-label {
+    white-space: nowrap;
+}
+
+.settings-form-grid .form-field > .form-label-row {
+    flex-wrap: nowrap;
+    gap: 6px;
+}
+
+.settings-form-grid .form-field > .form-label-row > .form-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.settings-form-grid .form-field > .form-label-row > .badge,
+.settings-form-grid .form-field > .form-label-row > .setting-effect {
+    flex: 0 0 auto;
+    min-height: 22px;
+    padding: 4px 8px;
+    line-height: 1.2;
 }
 
 .settings-form-grid .form-field--switch {
@@ -2617,10 +2775,15 @@ button {
 
 .settings-provider-panel__title {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     margin-bottom: 11px;
+}
+
+.settings-provider-panel__title + .settings-connection-result {
+    margin-top: -4px;
 }
 
 .settings-provider-panel__title strong {

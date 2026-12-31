@@ -13,6 +13,7 @@ BASE_TEMPLATE_PATH = TEMPLATE_ROOT / 'base.html'
 APP_JS_PATH = REPO_ROOT / 'app' / 'static' / 'js' / 'app.js'
 SETTINGS_JS_PATH = REPO_ROOT / 'app' / 'static' / 'js' / 'settings.js'
 STYLE_PATH = REPO_ROOT / 'app' / 'static' / 'css' / 'style.css'
+ENTRYPOINT_PATH = REPO_ROOT / 'entrypoint'
 
 
 def _rule_blocks(css, selector):
@@ -30,6 +31,20 @@ def _single_rule(css, selector):
     if not blocks:
         raise AssertionError(f'missing CSS rule: {selector}')
     return blocks[0]
+
+
+def _rule_containing(css, *selectors):
+    css = re.sub(r'/\*.*?\*/', '', css, flags=re.DOTALL)
+    expected = {' '.join(selector.split()) for selector in selectors}
+    for prelude, body in re.findall(r'([^{}]+)\{([^{}]*)\}', css, re.DOTALL):
+        actual = {
+            ' '.join(part.split())
+            for part in prelude.split(',')
+            if part.strip()
+        }
+        if expected.issubset(actual):
+            return body
+    raise AssertionError(f'missing CSS rule containing: {sorted(expected)}')
 
 
 def _media_block(css, query, last=False):
@@ -293,6 +308,93 @@ class SettingsUiTemplateTest(unittest.TestCase):
         self.assertIn('data-env-readonly', self.template)
         self.assertIn('data-config-path', self.template)
 
+    def test_restart_button_precedes_reset_and_is_available_on_all_sections(self):
+        actions_start = self.template.index(
+            '<div class="page-actions settings-page-actions">'
+        )
+        restart_index = self.template.index(
+            'data-settings-action="restart-service"',
+            actions_start,
+        )
+        backup_branch = self.template.index(
+            "{% if current_section == 'backup' %}",
+            actions_start,
+        )
+        reset_index = self.template.index(
+            'data-settings-action="reset-default"',
+            actions_start,
+        )
+
+        self.assertLess(restart_index, backup_branch)
+        self.assertLess(restart_index, reset_index)
+        self.assertEqual(
+            self.template.count('data-settings-action="restart-service"'),
+            1,
+        )
+        self.assertIn('data-restart-button', self.template)
+        self.assertIn('data-restart-label', self.template)
+        self.assertIn('data-restart-status', self.template)
+        self.assertIn('服务正在重启，等待重新连接…', self.template)
+        self.assertIn('>重启服务</span>', self.template)
+        self.assertIn('href="#icon-power"', self.template)
+
+    def test_connection_test_controls_cover_all_seven_service_cards(self):
+        targets = (
+            'clouddrive2',
+            'openlist',
+            'redis',
+            'sqlite',
+            'plex',
+            'emby',
+            'embystrm',
+        )
+        for target in targets:
+            self.assertEqual(
+                self.template.count(
+                    f'data-connection-scope="{target}"'
+                ),
+                1,
+                target,
+            )
+            self.assertEqual(
+                self.template.count(
+                    f'data-connection-test="{target}"'
+                ),
+                1,
+                target,
+            )
+            self.assertEqual(
+                self.template.count(
+                    f'data-connection-result="{target}"'
+                ),
+                1,
+                target,
+            )
+        self.assertEqual(
+            self.template.count('data-connection-test="'),
+            7,
+        )
+        self.assertEqual(
+            self.template.count('data-connection-result="'),
+            7,
+        )
+        self.assertEqual(
+            self.template.count('data-connection-test-label>测试连通性</span>'),
+            7,
+        )
+        self.assertEqual(self.template.count('settings-card-head-tools'), 7)
+
+    def test_entrypoint_execs_supervisord_as_pid_one(self):
+        entrypoint = ENTRYPOINT_PATH.read_text(encoding='utf-8')
+        self.assertIn(
+            'exec /usr/local/bin/supervisord -c /etc/supervisord.conf',
+            entrypoint,
+        )
+        self.assertNotIn(
+            '\ncd /app && /usr/local/bin/supervisord -c /etc/supervisord.conf',
+            entrypoint,
+        )
+
     def test_settings_js_mounts_with_abortable_cleanup_and_frozen_requests(self):
         for token in (
             "App.registerPage('settings'",
@@ -311,6 +413,20 @@ class SettingsUiTemplateTest(unittest.TestCase):
             'clear_secrets',
             'data-clear-secret',
             '回滚恢复',
+            "fetch('/settings/restart/'",
+            'RESTART_POLL_TIMEOUT_MS = 45000',
+            'restartPollController.abort()',
+            '当前表单存在未保存改动，重启不会自动保存',
+            '服务已重启，新配置已生效',
+            '服务已重启，请重新登录',
+            '等待重连超时；如刚修改了监听地址或端口，请刷新或访问新地址',
+            'CONNECTION_TARGET_FIELDS',
+            "'/settings/test-connection/'",
+            'collectConnectionPayload',
+            "App.setButtonBusy(button, true, '测试中…')",
+            'renderConnectionResult',
+            'cancelConnectionTest',
+            'connectionControllers.forEach',
         ):
             self.assertIn(token, self.settings_js, token)
 
@@ -393,6 +509,70 @@ class SettingsUiStylesTest(unittest.TestCase):
         opening = self.css_without_comments.count('{')
         closing = self.css_without_comments.count('}')
         self.assertEqual(opening, closing)
+
+    def test_restart_button_pending_and_waiting_states_are_styled(self):
+        pending = _single_rule(
+            self.css,
+            '.settings-restart-button.is-restart-pending',
+        )
+        dot = _single_rule(
+            self.css,
+            '.settings-restart-button.is-restart-pending .settings-restart-button__dot',
+        )
+        status = _single_rule(self.css, '.settings-restart-status')
+
+        self.assertIn('background: #fff7e4;', pending)
+        self.assertIn('border-color: #e8c77d;', pending)
+        self.assertIn('display: inline-block;', dot)
+        self.assertIn('white-space: nowrap;', status)
+
+    def test_parallel_form_fields_share_fixed_label_header_height(self):
+        header = _rule_containing(
+            self.css,
+            '.settings-form-grid .form-field > .form-label',
+            '.settings-form-grid .form-field > .form-label-row',
+        )
+        label_row = _single_rule(
+            self.css,
+            '.settings-form-grid .form-field > .form-label-row',
+        )
+        label_row_badge = _rule_containing(
+            self.css,
+            '.settings-form-grid .form-field > .form-label-row > .badge',
+            '.settings-form-grid .form-field > .form-label-row > .setting-effect',
+        )
+
+        self.assertIn('display: flex;', header)
+        self.assertIn('align-items: center;', header)
+        self.assertIn('min-height: 24px;', header)
+        self.assertIn('line-height: 1.25;', header)
+        self.assertIn('flex-wrap: nowrap;', label_row)
+        self.assertIn('gap: 6px;', label_row)
+        self.assertIn('flex: 0 0 auto;', label_row_badge)
+        self.assertIn('min-height: 22px;', label_row_badge)
+        self.assertIn('line-height: 1.2;', label_row_badge)
+
+    def test_connection_test_controls_and_result_badges_are_styled(self):
+        header = _single_rule(self.css, '.settings-section-card__head')
+        tools = _single_rule(self.css, '.settings-card-head-tools')
+        result = _single_rule(self.css, '.settings-connection-result')
+        loading = _single_rule(
+            self.css,
+            '.settings-connection-result.is-loading',
+        )
+        error = _single_rule(
+            self.css,
+            '.settings-connection-result.is-error',
+        )
+
+        self.assertIn('flex-wrap: wrap;', header)
+        self.assertIn('justify-content: flex-end;', tools)
+        self.assertIn('gap: 8px;', tools)
+        self.assertIn('max-width: 58%;', tools)
+        self.assertIn('background: var(--mint-soft);', result)
+        self.assertIn('border-radius: 999px;', result)
+        self.assertIn('background: #f2f5f2;', loading)
+        self.assertIn('background: var(--danger-soft);', error)
 
 
 if __name__ == '__main__':

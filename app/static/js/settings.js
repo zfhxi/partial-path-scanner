@@ -23,6 +23,94 @@
         dest: 'STRM 存放路径',
         mount: '本地挂载根路径',
     };
+    const RESTART_POLL_START_DELAY_MS = 1500;
+    const RESTART_POLL_INTERVAL_MS = 1000;
+    const RESTART_POLL_TIMEOUT_MS = 45000;
+    const RESTART_TIMEOUT_MESSAGE =
+        '等待重连超时；如刚修改了监听地址或端口，请刷新或访问新地址';
+    const CONNECTION_TARGET_FIELDS = {
+        clouddrive2: [
+            'storage_providers.clouddrive2.host',
+            'storage_providers.clouddrive2.username',
+            'storage_providers.clouddrive2.password',
+            'storage_providers.clouddrive2.timeout',
+        ],
+        openlist: [
+            'storage_providers.openlist.host',
+            'storage_providers.openlist.username',
+            'storage_providers.openlist.password',
+            'storage_providers.openlist.timeout',
+        ],
+        redis: [
+            'databases.redis.host',
+            'databases.redis.port',
+            'databases.redis.username',
+            'databases.redis.password',
+            'databases.redis.db',
+            'databases.redis.socket_timeout',
+        ],
+        sqlite: ['databases.sqlite.path'],
+        plex: ['media_servers.plex.host', 'media_servers.plex.token'],
+        emby: ['media_servers.emby.host', 'media_servers.emby.api_key'],
+        embystrm: [
+            'media_servers.embystrm.host',
+            'media_servers.embystrm.api_key',
+        ],
+    };
+
+    function resolveUrl(value) {
+        try {
+            return new URL(value, window.location.href);
+        } catch (error) {
+            return null;
+        }
+    }
+
+    function isLoginUrl(url) {
+        if (!url) return false;
+        const pathname = String(url.pathname || '').replace(/\/+$/, '') || '/';
+        return (
+            pathname === '/auth' ||
+            pathname.startsWith('/auth/') ||
+            (pathname === '/' && url.searchParams.get('page') === 'login')
+        );
+    }
+
+    function responseHeader(response, name) {
+        const headers = response && response.headers;
+        if (!headers) return '';
+        if (typeof headers.get === 'function') {
+            return String(headers.get(name) || '');
+        }
+        return String(
+            headers[name] ||
+                headers[String(name).toLowerCase()] ||
+                headers[String(name).toUpperCase()] ||
+                '',
+        );
+    }
+
+    function responseIsOk(response) {
+        if (!response) return false;
+        if (typeof response.ok === 'boolean') return response.ok;
+        const status = Number(response.status);
+        return Number.isFinite(status) && status >= 200 && status < 300;
+    }
+
+    function restartLoginTarget(response) {
+        if (!response) return null;
+        if (response.status === 401) return resolveUrl('/auth/login/');
+        const location = responseHeader(response, 'Location');
+        if (response.status >= 300 && response.status < 400 && location) {
+            const target = resolveUrl(location);
+            if (isLoginUrl(target)) return target;
+        }
+        if (response.url) {
+            const target = resolveUrl(response.url);
+            if (isLoginUrl(target)) return target;
+        }
+        return null;
+    }
 
     function isAbortError(error) {
         return Boolean(error && error.name === 'AbortError');
@@ -376,6 +464,9 @@
         const resetChanges = root.querySelector('[data-reset-changes]');
         const resetError = root.querySelector('[data-reset-error]');
         const resetConfirm = root.querySelector('[data-reset-confirm]');
+        const restartButton = root.querySelector('[data-restart-button]');
+        const restartStatus = root.querySelector('[data-restart-status]');
+        const restartLabel = root.querySelector('[data-restart-label]');
 
         const controller = new AbortController();
         const cleanups = [];
@@ -395,6 +486,12 @@
         let resetSequence = 0;
         let resetState = null;
         let focusTimer = null;
+        let restarting = false;
+        let restartPollController = null;
+        let restartPollTimer = null;
+        let restartTimeoutTimer = null;
+        const connectionControllers = new Map();
+        const connectionSequences = new Map();
 
         const listen = (target, type, handler, options) => {
             if (!target || typeof target.addEventListener !== 'function') return;
@@ -410,6 +507,264 @@
 
         const queryRowsEditors = (scope = root) =>
             Array.from(scope.querySelectorAll('[data-rows-editor]'));
+
+        function connectionScopeFor(target, button = null) {
+            if (button && typeof button.closest === 'function') {
+                const scoped = button.closest('[data-connection-scope]');
+                if (scoped) return scoped;
+            }
+            return root.querySelector(`[data-connection-scope="${target}"]`);
+        }
+
+        function connectionResultFor(target, scope = null) {
+            const container = scope || connectionScopeFor(target);
+            return container
+                ? container.querySelector(
+                      `[data-connection-result="${target}"]`,
+                  )
+                : null;
+        }
+
+        function renderConnectionResult(target, state, main, detail = '') {
+            const badge = connectionResultFor(target);
+            if (!badge) return;
+            badge.classList.remove('is-loading', 'is-error', 'is-success');
+            if (state) badge.classList.add(`is-${state}`);
+            const text = [main, detail]
+                .map((part) => String(part || '').trim())
+                .filter(Boolean)
+                .join(' · ');
+            badge.textContent = text;
+            badge.title = text;
+            badge.hidden = false;
+        }
+
+        function clearConnectionResult(target, scope = null) {
+            const badge = connectionResultFor(target, scope);
+            if (!badge) return;
+            badge.classList.remove('is-loading', 'is-error', 'is-success');
+            badge.textContent = '';
+            badge.removeAttribute('title');
+            badge.hidden = true;
+        }
+
+        function releaseConnectionButton(target, scope = null) {
+            const container = scope || connectionScopeFor(target);
+            const button = container
+                ? container.querySelector(
+                      `[data-connection-test="${target}"]`,
+                  )
+                : null;
+            if (!button) return;
+            App.setButtonBusy(button, false);
+            button.setAttribute('aria-busy', 'false');
+        }
+
+        function cancelConnectionTest(target, options = {}) {
+            const scope = options.scope || connectionScopeFor(target);
+            const active = connectionControllers.get(target);
+            if (active) {
+                active.abort();
+                connectionControllers.delete(target);
+            }
+            connectionSequences.set(
+                target,
+                (connectionSequences.get(target) || 0) + 1,
+            );
+            releaseConnectionButton(target, scope);
+            if (options.clearResult !== false) {
+                clearConnectionResult(target, scope);
+            }
+        }
+
+        function collectConnectionPayload(scope, target) {
+            const allowed = new Set(CONNECTION_TARGET_FIELDS[target] || []);
+            const values = {};
+            const clearSecrets = [];
+            const cleared = new Set();
+            scope.querySelectorAll('[data-clear-secret]').forEach((checkbox) => {
+                const field =
+                    (checkbox.dataset && checkbox.dataset.clearSecret) ||
+                    checkbox.getAttribute('data-clear-secret');
+                if (
+                    checkbox.checked &&
+                    field &&
+                    allowed.has(field) &&
+                    !checkbox.closest('[hidden]')
+                ) {
+                    cleared.add(field);
+                    clearSecrets.push(field);
+                }
+            });
+            querySettingControls(scope).forEach((control) => {
+                const field =
+                    (control.dataset && control.dataset.setting) ||
+                    control.getAttribute('data-setting');
+                if (
+                    !field ||
+                    !allowed.has(field) ||
+                    control.disabled ||
+                    cleared.has(field) ||
+                    control.closest('[hidden]')
+                ) {
+                    return;
+                }
+                if (control.hasAttribute('data-secret')) {
+                    const value = String(control.value || '');
+                    if (value !== '') values[field] = value;
+                    return;
+                }
+                if (control.type === 'checkbox') {
+                    values[field] = Boolean(control.checked);
+                } else if (control.type === 'number') {
+                    const raw = String(control.value ?? '').trim();
+                    values[field] = raw === '' ? '' : Number(raw);
+                } else {
+                    values[field] = String(control.value ?? '').trim();
+                }
+            });
+            return {
+                target,
+                values,
+                clear_secrets: clearSecrets,
+            };
+        }
+
+        function connectionLatency(data) {
+            const value = Number(data && data.latency_ms);
+            return Number.isFinite(value) && value >= 0
+                ? Math.round(value)
+                : null;
+        }
+
+        function connectionFailureReason(error) {
+            const errors =
+                error &&
+                error.payload &&
+                error.payload.data &&
+                error.payload.data.errors;
+            if (errors && typeof errors === 'object') {
+                const detail = Object.values(errors).find(
+                    (value) =>
+                        typeof value === 'string' && value.trim() !== '',
+                );
+                if (detail) return detail.trim();
+            }
+            return String(
+                (error && error.message) ||
+                    '连接测试失败，请稍后重试',
+            );
+        }
+
+        async function testConnection(button) {
+            const target =
+                (button.dataset && button.dataset.connectionTest) ||
+                button.getAttribute('data-connection-test');
+            if (
+                disposed ||
+                !target ||
+                connectionControllers.has(target)
+            ) {
+                return;
+            }
+            const scope = connectionScopeFor(target, button);
+            if (!scope) return;
+
+            const payload = collectConnectionPayload(scope, target);
+            cancelConnectionTest(target, { scope });
+            const sequence = (connectionSequences.get(target) || 0) + 1;
+            connectionSequences.set(target, sequence);
+            const requestController = new AbortController();
+            connectionControllers.set(target, requestController);
+            App.setButtonBusy(button, true, '测试中…');
+            button.setAttribute('aria-busy', 'true');
+            renderConnectionResult(
+                target,
+                'loading',
+                '正在测试连通性…',
+            );
+
+            try {
+                const result = await App.api(
+                    '/settings/test-connection/',
+                    {
+                        method: 'POST',
+                        body: payload,
+                        signal: requestController.signal,
+                    },
+                );
+                if (
+                    disposed ||
+                    connectionSequences.get(target) !== sequence
+                ) {
+                    return;
+                }
+                const data = result && result.data;
+                const latency = connectionLatency(data);
+                if (
+                    !result ||
+                    result.status !== 'success' ||
+                    !data ||
+                    !data.ok
+                ) {
+                    const reason = String(
+                        (data && data.detail) ||
+                            (result && result.message) ||
+                            '连接测试失败',
+                    );
+                    renderConnectionResult(
+                        target,
+                        'error',
+                        latency === null
+                            ? '连接失败'
+                            : `连接失败 · ${latency} ms`,
+                        reason,
+                    );
+                    App.toast(reason, 'error');
+                    return;
+                }
+                const main =
+                    latency === null
+                        ? '连接正常'
+                        : `连接正常 · ${latency} ms`;
+                renderConnectionResult(
+                    target,
+                    'success',
+                    main,
+                    String(data.detail || ''),
+                );
+                App.toast(
+                    result.message ||
+                        (latency === null
+                            ? '连接成功'
+                            : `连接成功（${latency} ms）`),
+                );
+            } catch (error) {
+                if (
+                    disposed ||
+                    isAbortError(error) ||
+                    connectionSequences.get(target) !== sequence
+                ) {
+                    return;
+                }
+                const reason = connectionFailureReason(error);
+                renderConnectionResult(
+                    target,
+                    'error',
+                    '连接测试失败',
+                    reason,
+                );
+                App.toast(reason, 'error');
+            } finally {
+                if (
+                    !disposed &&
+                    connectionSequences.get(target) === sequence
+                ) {
+                    connectionControllers.delete(target);
+                    releaseConnectionButton(target, scope);
+                }
+            }
+        }
 
         function currentPanel() {
             return root.querySelector(`[data-settings-panel="${initialSection}"]`);
@@ -481,6 +836,38 @@
             root.querySelectorAll('[data-settings-action="discard"]').forEach((button) => {
                 button.disabled = saving || !dirty;
             });
+        }
+
+        function renderRestartState() {
+            if (!restartButton) return;
+            const pending = Boolean(configData && configData.pending_restart);
+            restartButton.classList.toggle(
+                'is-restart-pending',
+                pending && !restarting,
+            );
+            restartButton.classList.toggle('is-restarting', restarting);
+            restartButton.disabled = restarting;
+            restartButton.setAttribute('aria-busy', restarting ? 'true' : 'false');
+            if (restartLabel) {
+                restartLabel.textContent = restarting ? '等待重连…' : '重启服务';
+            }
+            restartButton.setAttribute(
+                'aria-label',
+                restarting
+                    ? '服务正在重启，等待重新连接'
+                    : pending
+                      ? '重启服务（有待重启配置）'
+                      : '重启服务',
+            );
+            restartButton.setAttribute(
+                'title',
+                restarting
+                    ? '服务正在重启，等待重新连接…'
+                    : pending
+                      ? '有配置待重启，点击重启服务使其生效'
+                      : '重启服务',
+            );
+            if (restartStatus) restartStatus.hidden = !restarting;
         }
 
         function hideSaveResult() {
@@ -954,6 +1341,7 @@
                             : String(value);
                 }
             });
+            renderRestartState();
         }
 
         function renderConfigData(data) {
@@ -1440,7 +1828,7 @@
                     showPasswordError('管理员密码错误，请重新输入。');
                     return;
                 }
-                if (!response.ok) {
+                if (!responseIsOk(response)) {
                     if (response.status === 401) {
                         window.location.assign('/auth/login/');
                         return;
@@ -1618,6 +2006,163 @@
             }
         }
 
+        function clearRestartTimers() {
+            if (restartPollTimer !== null) {
+                window.clearTimeout(restartPollTimer);
+                restartPollTimer = null;
+            }
+            if (restartTimeoutTimer !== null) {
+                window.clearTimeout(restartTimeoutTimer);
+                restartTimeoutTimer = null;
+            }
+            if (restartPollController) {
+                restartPollController.abort();
+                restartPollController = null;
+            }
+        }
+
+        function scheduleRestartPoll(delay) {
+            if (disposed || !restarting) return;
+            if (restartPollTimer !== null) {
+                window.clearTimeout(restartPollTimer);
+            }
+            restartPollTimer = window.setTimeout(() => {
+                restartPollTimer = null;
+                pollRestartState();
+            }, delay);
+        }
+
+        function handleRestartTimeout() {
+            if (disposed) return;
+            restartTimeoutTimer = null;
+            clearRestartTimers();
+            restarting = false;
+            renderRestartState();
+            App.toast(RESTART_TIMEOUT_MESSAGE, 'error');
+        }
+
+        async function pollRestartState() {
+            if (disposed || !restarting || !restartPollController) return;
+            try {
+                const response = await fetch('/settings/config/', {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    headers: { Accept: 'application/json' },
+                    cache: 'no-store',
+                    signal: restartPollController.signal,
+                });
+                if (disposed || !restarting) return;
+
+                const loginTarget = restartLoginTarget(response);
+                if (loginTarget) {
+                    clearRestartTimers();
+                    restarting = false;
+                    renderRestartState();
+                    App.toast('服务已重启，请重新登录');
+                    if (
+                        window.location &&
+                        typeof window.location.assign === 'function'
+                    ) {
+                        window.location.assign(loginTarget.href);
+                    }
+                    return;
+                }
+
+                if (!response.ok) {
+                    scheduleRestartPoll(RESTART_POLL_INTERVAL_MS);
+                    return;
+                }
+
+                let payload = null;
+                try {
+                    payload = await response.json();
+                } catch (error) {
+                    scheduleRestartPoll(RESTART_POLL_INTERVAL_MS);
+                    return;
+                }
+                if (disposed || !restarting) return;
+                if (
+                    !payload ||
+                    payload.status !== 'success' ||
+                    !payload.data
+                ) {
+                    scheduleRestartPoll(RESTART_POLL_INTERVAL_MS);
+                    return;
+                }
+
+                clearRestartTimers();
+                restarting = false;
+                renderConfigData(payload.data);
+                App.toast('服务已重启，新配置已生效');
+            } catch (error) {
+                if (disposed || !restarting || isAbortError(error)) return;
+                scheduleRestartPoll(RESTART_POLL_INTERVAL_MS);
+            }
+        }
+
+        function startRestartPolling() {
+            clearRestartTimers();
+            restartPollController = new AbortController();
+            restartTimeoutTimer = window.setTimeout(() => {
+                restartTimeoutTimer = null;
+                handleRestartTimeout();
+            }, RESTART_POLL_TIMEOUT_MS);
+            scheduleRestartPoll(RESTART_POLL_START_DELAY_MS);
+        }
+
+        async function restartService() {
+            if (disposed || restarting) return;
+            const dirtyWarning = dirty
+                ? '【未保存提醒】当前表单存在未保存改动，重启不会自动保存。\n\n'
+                : '';
+            const confirmed = await App.confirm({
+                title: '重启服务',
+                message: `${dirtyWarning}重启服务会短暂中断 Web 服务与正在执行的任务，确认继续吗？`,
+                confirmText: '确认重启',
+            });
+            if (!confirmed || disposed || restarting) return;
+
+            clearRestartTimers();
+            restarting = true;
+            renderRestartState();
+            try {
+                const response = await fetch('/settings/restart/', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { Accept: 'application/json' },
+                    signal: controller.signal,
+                });
+                if (disposed) return;
+                let payload = null;
+                try {
+                    payload = await response.json();
+                } catch (error) {
+                    payload = null;
+                }
+                if (
+                    !responseIsOk(response) ||
+                    !payload ||
+                    payload.status !== 'success'
+                ) {
+                    throw new Error(
+                        (payload && payload.message) ||
+                            `重启请求失败（HTTP ${response.status}）`,
+                    );
+                }
+                if (!restarting) return;
+                startRestartPolling();
+            } catch (error) {
+                if (disposed || isAbortError(error)) return;
+                clearRestartTimers();
+                restarting = false;
+                renderRestartState();
+                App.toast(
+                    (error && error.message) || '重启请求失败，请稍后重试',
+                    'error',
+                );
+            }
+        }
+
         async function createBackup(button) {
             if (disposed) return;
             const noteInput = root.querySelector('[data-backup-note]');
@@ -1753,6 +2298,22 @@
                     fieldWrapper.closest('.form-field') || fieldWrapper,
                 );
             }
+            const connectionScope = target.closest(
+                '[data-connection-scope]',
+            );
+            if (connectionScope) {
+                const connectionTarget =
+                    (connectionScope.dataset &&
+                        connectionScope.dataset.connectionScope) ||
+                    connectionScope.getAttribute(
+                        'data-connection-scope',
+                    );
+                if (connectionTarget) {
+                    cancelConnectionTest(connectionTarget, {
+                        scope: connectionScope,
+                    });
+                }
+            }
             renderEmbyConflict();
             setDirty(true);
         }
@@ -1821,6 +2382,14 @@
                 return;
             }
 
+            const connectionButton = target.closest(
+                '[data-connection-test]',
+            );
+            if (connectionButton) {
+                testConnection(connectionButton);
+                return;
+            }
+
             const backupAction = target.closest('[data-backup-action]');
             if (backupAction) {
                 const name =
@@ -1845,6 +2414,7 @@
             else if (action === 'reset-default') openResetPreview(initialSection);
             else if (action === 'full-export') openPasswordDialog();
             else if (action === 'create-backup') createBackup(actionButton);
+            else if (action === 'restart-service') restartService();
         }
 
         function handleFormSubmit(event) {
@@ -1886,6 +2456,13 @@
             destroy() {
                 if (disposed) return;
                 disposed = true;
+                clearRestartTimers();
+                restarting = false;
+                connectionControllers.forEach((requestController) => {
+                    requestController.abort();
+                });
+                connectionControllers.clear();
+                connectionSequences.clear();
                 controller.abort();
                 window.clearTimeout(focusTimer);
                 focusTimer = null;

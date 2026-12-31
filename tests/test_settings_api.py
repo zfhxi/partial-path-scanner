@@ -1,5 +1,8 @@
 import copy
+import json
 import os
+import signal
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -15,6 +18,7 @@ from tests.support import install_app_package
 
 install_app_package()
 
+import app.utils.config_service as config_service_module
 from app.utils.config_service import DEFAULT_CONFIG, ConfigService
 from app.views import index as index_module
 from app.views import settings as settings_module
@@ -134,6 +138,12 @@ class SettingsApiTest(unittest.TestCase):
             ('GET', '/settings/config/', None),
             ('PUT', '/settings/config/', {'section': 'general', 'values': {}}),
             ('POST', '/settings/reset-defaults/', {'section': 'general', 'preview': True}),
+            ('POST', '/settings/restart/', None),
+            (
+                'POST',
+                '/settings/test-connection/',
+                {'target': 'redis', 'values': {}, 'clear_secrets': []},
+            ),
             ('GET', '/settings/backups/', None),
             ('POST', '/settings/backups/', {'note': ''}),
             ('POST', '/settings/backups/manual-missing.yaml/restore/', None),
@@ -151,6 +161,12 @@ class SettingsApiTest(unittest.TestCase):
         requests_to_check = (
             ('PUT', '/settings/config/', {'section': 'general', 'values': {}}),
             ('POST', '/settings/reset-defaults/', {'section': 'general', 'preview': True}),
+            ('POST', '/settings/restart/', None),
+            (
+                'POST',
+                '/settings/test-connection/',
+                {'target': 'redis', 'values': {}, 'clear_secrets': []},
+            ),
             ('POST', '/settings/backups/', {'note': ''}),
             ('POST', '/settings/backups/manual-test.yaml/restore/', None),
             ('DELETE', '/settings/backups/manual-test.yaml/', None),
@@ -216,6 +232,666 @@ class SettingsApiTest(unittest.TestCase):
             },
         )
         self.assertEqual(forwarded_cross_origin.status_code, 403)
+
+    def test_test_connection_dispatches_all_targets_and_maps_probe_results(self):
+        client = self._client()
+        handlers = {
+            'clouddrive2': '_probe_clouddrive2',
+            'openlist': '_probe_openlist',
+            'redis': '_probe_redis',
+            'sqlite': '_probe_sqlite',
+            'plex': '_probe_plex',
+            'emby': '_probe_emby',
+            'embystrm': '_probe_embystrm',
+        }
+        for target, handler_name in handlers.items():
+            with self.subTest(target=target), patch.object(
+                config_service_module,
+                handler_name,
+                side_effect=[
+                    (True, f'{target} 连接正常'),
+                    (False, f'{target} 认证失败'),
+                ],
+            ) as probe:
+                success = client.post(
+                    '/settings/test-connection/',
+                    json={
+                        'target': target,
+                        'values': {},
+                        'clear_secrets': [],
+                    },
+                    headers={
+                        'Origin': 'https://localhost',
+                        'X-Forwarded-Proto': 'https',
+                    },
+                )
+                failure = client.post(
+                    '/settings/test-connection/',
+                    json={
+                        'target': target,
+                        'values': {},
+                        'clear_secrets': [],
+                    },
+                )
+
+                self.assertEqual(success.status_code, 200)
+                success_body = success.get_json()
+                self.assertEqual(success_body['status'], 'success')
+                self.assertRegex(
+                    success_body['message'],
+                    r'^连接成功（\d+ ms）$',
+                )
+                self.assertEqual(
+                    set(success_body['data']),
+                    {'target', 'ok', 'latency_ms', 'detail'},
+                )
+                self.assertEqual(success_body['data']['target'], target)
+                self.assertTrue(success_body['data']['ok'])
+                self.assertIsInstance(
+                    success_body['data']['latency_ms'],
+                    int,
+                )
+                self.assertEqual(
+                    success_body['data']['detail'],
+                    f'{target} 连接正常',
+                )
+
+                self.assertEqual(failure.status_code, 200)
+                failure_body = failure.get_json()
+                self.assertEqual(failure_body['status'], 'error')
+                self.assertEqual(
+                    failure_body['message'],
+                    f'{target} 认证失败',
+                )
+                self.assertFalse(failure_body['data']['ok'])
+                self.assertEqual(
+                    failure_body['data']['detail'],
+                    f'{target} 认证失败',
+                )
+                self.assertEqual(probe.call_count, 2)
+
+    def test_test_connection_rejects_invalid_target_and_connection_values(self):
+        client = self._client()
+        cases = (
+            (
+                {'target': 'unknown', 'values': {}},
+                'target',
+            ),
+            (
+                {
+                    'target': 'clouddrive2',
+                    'values': {'storage_providers.clouddrive2.host': ''},
+                },
+                'storage_providers.clouddrive2.host',
+            ),
+            (
+                {
+                    'target': 'openlist',
+                    'values': {
+                        'storage_providers.openlist.host': 'ftp://openlist',
+                    },
+                },
+                'storage_providers.openlist.host',
+            ),
+            (
+                {
+                    'target': 'redis',
+                    'values': {'databases.redis.port': 70000},
+                },
+                'databases.redis.port',
+            ),
+            (
+                {
+                    'target': 'sqlite',
+                    'values': {'databases.sqlite.path': '  '},
+                },
+                'databases.sqlite.path',
+            ),
+            (
+                {'target': 'redis', 'values': 'not-an-object'},
+                'values',
+            ),
+            (
+                {
+                    'target': 'redis',
+                    'values': {},
+                    'clear_secrets': ['media_servers.plex.token'],
+                },
+                'clear_secrets',
+            ),
+            (
+                {
+                    'target': 'redis',
+                    'values': {'databases.redis.unknown': 1},
+                },
+                'databases.redis.unknown',
+            ),
+        )
+        for payload, error_field in cases:
+            with self.subTest(error_field=error_field), patch.object(
+                config_service_module,
+                '_probe_redis',
+            ) as probe:
+                response = client.post(
+                    '/settings/test-connection/',
+                    json=payload,
+                    headers={'Origin': 'http://localhost'},
+                )
+                self.assertEqual(response.status_code, 400)
+                body = response.get_json()
+                self.assertEqual(body['status'], 'error')
+                self.assertEqual(body['message'], '配置校验失败')
+                self.assertIn(error_field, body['data']['errors'])
+                probe.assert_not_called()
+
+    def test_test_connection_inherits_or_clears_disk_secret_without_echo(self):
+        client = self._client()
+        with patch.object(
+            config_service_module,
+            '_probe_redis',
+            side_effect=[
+                (True, 'Redis PING 正常'),
+                (True, 'Redis PING 正常'),
+            ],
+        ) as probe:
+            inherited = client.post(
+                '/settings/test-connection/',
+                json={
+                    'target': 'redis',
+                    'values': {
+                        'databases.redis.host': 'redis-new',
+                        'databases.redis.port': 6380,
+                        'databases.redis.username': 'new-user',
+                        'databases.redis.password': '',
+                        'databases.redis.db': 2,
+                        'databases.redis.socket_timeout': 12,
+                    },
+                    'clear_secrets': [],
+                },
+                headers={'Origin': 'http://localhost'},
+            )
+            cleared = client.post(
+                '/settings/test-connection/',
+                json={
+                    'target': 'redis',
+                    'values': {
+                        'databases.redis.host': 'redis-new',
+                        'databases.redis.password': 'ignored-secret',
+                    },
+                    'clear_secrets': ['databases.redis.password'],
+                },
+                headers={'Origin': 'http://localhost'},
+            )
+
+        self.assertEqual(inherited.status_code, 200)
+        self.assertEqual(cleared.status_code, 200)
+        inherited_config = probe.call_args_list[0].args[0]
+        cleared_config = probe.call_args_list[1].args[0]
+        self.assertEqual(
+            inherited_config['databases']['redis']['password'],
+            'redis-secret',
+        )
+        self.assertEqual(
+            inherited_config['databases']['redis']['host'],
+            'redis-new',
+        )
+        self.assertEqual(
+            cleared_config['databases']['redis']['password'],
+            '',
+        )
+        for response in (inherited, cleared):
+            text = response.get_data(as_text=True)
+            self.assertNotIn('redis-secret', text)
+            self.assertNotIn('ignored-secret', text)
+
+    def test_test_connection_redacts_secrets_urls_and_exception_messages(self):
+        client = self._client()
+        leaked_detail = (
+            'Plex 失败：http://admin:plex-secret@plex.local/'
+            '?token=plex-secret'
+        )
+        with patch.object(
+            config_service_module,
+            '_probe_plex',
+            return_value=(False, leaked_detail),
+        ):
+            response = client.post(
+                '/settings/test-connection/',
+                json={'target': 'plex', 'values': {}},
+                headers={'Origin': 'http://localhost'},
+            )
+        self.assertEqual(response.status_code, 200)
+        text = response.get_data(as_text=True)
+        self.assertNotIn('plex-secret', text)
+        self.assertNotIn('admin:', text)
+        self.assertIn('***', text)
+
+        with patch.object(
+            config_service_module,
+            '_probe_plex',
+            side_effect=RuntimeError(
+                'http://admin:plex-secret@plex.local/?token=plex-secret',
+            ),
+        ), patch.object(
+            config_service_module.logger,
+            'warning',
+        ) as warning:
+            response = client.post(
+                '/settings/test-connection/',
+                json={'target': 'plex', 'values': {}},
+                headers={'Origin': 'http://localhost'},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('plex-secret', response.get_data(as_text=True))
+        warning.assert_called_once()
+        self.assertNotIn(
+            'plex-secret',
+            ' '.join(str(part) for part in warning.call_args.args),
+        )
+
+    def test_seven_probe_implementations_return_safe_success_and_failure_details(self):
+        _, config, _ = self.service._load_state()
+        config_path = self.config_path
+
+        class FakeCloudDriveClient:
+            closed = []
+
+            def __init__(self, origin, username, password, timeout):
+                self.timeout = timeout
+
+            def login(self, username, password):
+                self.credentials = (username, password)
+
+            def close(self):
+                self.closed.append(True)
+
+        class FakeCloudDriveFS:
+            def __init__(self, client):
+                self.client = client
+
+            def attr(self, path):
+                if getattr(self.client, 'fail_auth', False):
+                    import grpc
+
+                    class FakeRpcError(grpc.RpcError):
+                        def code(self):
+                            return grpc.StatusCode.UNAUTHENTICATED
+
+                    raise FakeRpcError()
+                return {'isDirectory': True, 'path': path}
+
+        import app.utils.extra_extensions as extra_extensions_module
+
+        with patch.object(
+            extra_extensions_module,
+            '_TimeoutCloudDriveClient',
+            FakeCloudDriveClient,
+        ), patch('clouddrive.CloudDriveFileSystem', FakeCloudDriveFS):
+            self.assertEqual(
+                config_service_module._probe_clouddrive2(
+                    config,
+                    config_path,
+                ),
+                (True, 'CloudDrive2 gRPC 连接正常'),
+            )
+            self.assertTrue(FakeCloudDriveClient.closed)
+
+        class AuthFailCloudDriveClient(FakeCloudDriveClient):
+            fail_auth = True
+
+        with patch.object(
+            extra_extensions_module,
+            '_TimeoutCloudDriveClient',
+            AuthFailCloudDriveClient,
+        ), patch('clouddrive.CloudDriveFileSystem', FakeCloudDriveFS):
+            ok, detail = config_service_module._probe_clouddrive2(
+                config,
+                config_path,
+            )
+            self.assertFalse(ok)
+            self.assertIn('认证失败', detail)
+
+        class FakeSession:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        class FakeOpenlistClient:
+            def __init__(self, base_url):
+                self.base_url = base_url
+
+            def login(self, **kwargs):
+                self.login_kwargs = kwargs
+
+            def me(self, **kwargs):
+                return {'code': 200}
+
+            def ping(self, **kwargs):
+                return 'pong'
+
+        sessions = []
+
+        def make_session(**kwargs):
+            session = FakeSession(**kwargs)
+            sessions.append(session)
+            return session
+
+        with patch('httpx.Client', side_effect=make_session), patch(
+            'openlist.OpenlistClient',
+            FakeOpenlistClient,
+        ):
+            self.assertEqual(
+                config_service_module._probe_openlist(config, config_path),
+                (True, 'OpenList 登录与服务可达性正常'),
+            )
+        self.assertTrue(sessions[-1].closed)
+        self.assertEqual(
+            sessions[-1].kwargs['timeout'],
+            config_service_module.CONNECTION_PROBE_TIMEOUT_SECONDS,
+        )
+
+        class AuthFailOpenlistClient(FakeOpenlistClient):
+            def login(self, **kwargs):
+                raise OSError(22, {'code': 401})
+
+        with patch('httpx.Client', side_effect=make_session), patch(
+            'openlist.OpenlistClient',
+            AuthFailOpenlistClient,
+        ):
+            ok, detail = config_service_module._probe_openlist(
+                config,
+                config_path,
+            )
+            self.assertFalse(ok)
+            self.assertIn('认证失败', detail)
+        self.assertTrue(sessions[-1].closed)
+
+        import redis
+
+        redis_client = SimpleNamespace(
+            ping=lambda: True,
+            close=lambda: None,
+        )
+        with patch('redis.Redis', return_value=redis_client) as redis_ctor:
+            self.assertEqual(
+                config_service_module._probe_redis(config, config_path),
+                (True, 'Redis PING 正常'),
+            )
+        redis_kwargs = redis_ctor.call_args.kwargs
+        self.assertEqual(redis_kwargs['socket_connect_timeout'], 5.0)
+        self.assertEqual(redis_kwargs['socket_timeout'], 5.0)
+
+        auth_error = redis.exceptions.AuthenticationError('bad')
+        redis_auth_client = SimpleNamespace(
+            ping=lambda: (_ for _ in ()).throw(auth_error),
+            close=lambda: None,
+        )
+        with patch('redis.Redis', return_value=redis_auth_client):
+            ok, detail = config_service_module._probe_redis(
+                config,
+                config_path,
+            )
+        self.assertFalse(ok)
+        self.assertIn('认证失败', detail)
+
+        sqlite_path = self.root / 'probe.sqlite'
+        connection = sqlite3.connect(sqlite_path)
+        connection.execute('CREATE TABLE probe_rows (id INTEGER)')
+        connection.execute('INSERT INTO probe_rows VALUES (1)')
+        connection.commit()
+        connection.close()
+        sqlite_config = copy.deepcopy(config)
+        sqlite_config['databases']['sqlite']['path'] = str(sqlite_path)
+        self.assertEqual(
+            config_service_module._probe_sqlite(
+                sqlite_config,
+                config_path,
+            ),
+            (True, 'SQLite 只读查询正常'),
+        )
+        connection = sqlite3.connect(sqlite_path)
+        self.assertEqual(
+            connection.execute('SELECT COUNT(*) FROM probe_rows').fetchone()[0],
+            1,
+        )
+        connection.close()
+
+        missing_sqlite_config = copy.deepcopy(config)
+        missing_sqlite_config['databases']['sqlite']['path'] = str(
+            self.root / 'missing.sqlite'
+        )
+        ok, detail = config_service_module._probe_sqlite(
+            missing_sqlite_config,
+            config_path,
+        )
+        self.assertFalse(ok)
+        self.assertIn('不存在', detail)
+
+        plex_payload = json.dumps(
+            {'MediaContainer': {'size': 3, 'Directory': []}}
+        ).encode('utf-8')
+        with patch.object(
+            config_service_module,
+            '_probe_http_get',
+            return_value={'status': 200, 'data': plex_payload, 'error': ''},
+        ) as http_get:
+            ok, detail = config_service_module._probe_plex(
+                config,
+                config_path,
+            )
+        self.assertTrue(ok)
+        self.assertIn('3 个媒体库', detail)
+        self.assertEqual(
+            http_get.call_args.args[1]['X-Plex-Token'],
+            config['media_servers']['plex']['token'],
+        )
+
+        with patch.object(
+            config_service_module,
+            '_probe_http_get',
+            return_value={'status': 401, 'data': b'', 'error': ''},
+        ):
+            ok, detail = config_service_module._probe_plex(
+                config,
+                config_path,
+            )
+        self.assertFalse(ok)
+        self.assertIn('Token 无效', detail)
+
+        emby_payload = json.dumps({'Version': '4.8.10.0'}).encode('utf-8')
+        for target in ('emby', 'embystrm'):
+            with self.subTest(media_target=target), patch.object(
+                config_service_module,
+                '_probe_http_get',
+                return_value={
+                    'status': 200,
+                    'data': emby_payload,
+                    'error': '',
+                },
+            ) as http_get:
+                probe = getattr(
+                    config_service_module,
+                    f'_probe_{target}',
+                )
+                ok, detail = probe(config, config_path)
+                self.assertTrue(ok)
+                self.assertIn('4.8.10.0', detail)
+                expected_key = config['media_servers'][target]['api_key']
+                self.assertEqual(
+                    http_get.call_args.args[1]['X-Emby-Token'],
+                    expected_key,
+                )
+
+            with patch.object(
+                config_service_module,
+                '_probe_http_get',
+                return_value={'status': 403, 'data': b'', 'error': ''},
+            ):
+                ok, detail = getattr(
+                    config_service_module,
+                    f'_probe_{target}',
+                )(config, config_path)
+            self.assertFalse(ok)
+            self.assertIn('API Key 无效', detail)
+
+    def test_restart_schedules_custom_executor_after_flushing_logs(self):
+        client = self._client()
+        events = []
+        scheduled = []
+        executed = []
+        self.app.config.update(
+            RESTART_EXECUTOR=lambda: executed.append('executed'),
+            RESTART_SCHEDULER=lambda executor, delay: (
+                events.append('schedule'),
+                scheduled.append((executor, delay)),
+            ),
+        )
+        log_handler = SimpleNamespace(flush=lambda: events.append('flush'))
+
+        with patch.object(
+            config_service_module,
+            'get_log_store_handler',
+            return_value=log_handler,
+        ):
+            response = client.post(
+                '/settings/restart/',
+                headers={
+                    'Origin': 'https://localhost',
+                    'X-Forwarded-Proto': 'https',
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertEqual(body['status'], 'success')
+        self.assertEqual(body['message'], '服务正在重启，预计数秒内恢复...')
+        self.assertEqual(
+            set(body['data']),
+            {'strategy', 'delay_seconds', 'previous_loaded_version'},
+        )
+        self.assertEqual(body['data']['strategy'], 'custom')
+        self.assertEqual(body['data']['delay_seconds'], 0.8)
+        self.assertEqual(
+            body['data']['previous_loaded_version'],
+            self.service._loaded_version,
+        )
+        self.assertEqual(events, ['flush', 'schedule'])
+        self.assertEqual(executed, [])
+        executor, delay = scheduled[0]
+        self.assertEqual(delay, 0.8)
+        executor()
+        self.assertEqual(executed, ['executed'])
+
+    def test_restart_returns_503_when_no_safe_strategy_is_available(self):
+        client = self._client()
+        with patch.object(
+            config_service_module,
+            '_container_supervisord_available',
+            return_value=False,
+        ), patch.object(
+            config_service_module,
+            '_find_supervisor_control',
+            return_value=None,
+        ), patch.object(
+            config_service_module,
+            'schedule_restart',
+        ) as schedule_restart:
+            response = client.post('/settings/restart/')
+
+        self.assertEqual(response.status_code, 503)
+        body = response.get_json()
+        self.assertEqual(body['status'], 'error')
+        self.assertIn('不支持安全重启服务', body['message'])
+        schedule_restart.assert_not_called()
+
+    def test_restart_strategy_detection_and_default_executors(self):
+        with patch.object(
+            config_service_module,
+            '_container_supervisord_available',
+            return_value=True,
+        ), patch.object(
+            config_service_module,
+            '_find_supervisor_control',
+            return_value=None,
+        ), patch.object(
+            config_service_module.os,
+            'kill',
+        ) as kill:
+            strategy, executor = config_service_module.resolve_restart_plan(self.app)
+            self.assertEqual(strategy, 'container_sigterm')
+            executor()
+            kill.assert_called_once_with(1, signal.SIGTERM)
+
+        config_path = Path('/etc/supervisord.conf')
+        with patch.object(
+            config_service_module,
+            '_container_supervisord_available',
+            return_value=False,
+        ), patch.object(
+            config_service_module,
+            '_find_supervisor_control',
+            return_value=('/usr/local/bin/supervisorctl', config_path),
+        ), patch.object(
+            config_service_module.subprocess,
+            'Popen',
+        ) as popen:
+            strategy, executor = config_service_module.resolve_restart_plan(self.app)
+            self.assertEqual(strategy, 'supervisorctl')
+            executor()
+
+        popen.assert_called_once()
+        args, kwargs = popen.call_args
+        self.assertEqual(
+            args[0],
+            [
+                '/usr/local/bin/supervisorctl',
+                '-c',
+                '/etc/supervisord.conf',
+                'restart',
+                'all',
+            ],
+        )
+        self.assertTrue(kwargs['start_new_session'])
+
+    def test_restart_scheduler_uses_native_thread_and_delay(self):
+        events = []
+
+        class FakeThread:
+            def __init__(self, target, name='', daemon=True):
+                events.append(('thread', name, daemon))
+                self.target = target
+
+            def start(self):
+                events.append('start')
+                self.target()
+
+        with patch.object(
+            config_service_module,
+            '_NativeThread',
+            FakeThread,
+        ), patch.object(
+            config_service_module,
+            '_native_sleep',
+            side_effect=lambda delay: events.append(('sleep', delay)),
+        ):
+            config_service_module.schedule_restart(
+                self.app,
+                lambda: events.append('executor'),
+                0.8,
+            )
+
+        self.assertEqual(
+            events,
+            [
+                ('thread', 'settings-restart', True),
+                'start',
+                ('sleep', 0.8),
+                'executor',
+            ],
+        )
 
     def test_config_get_and_put_contract_validation_and_snapshot(self):
         client = self._client()
@@ -450,6 +1126,15 @@ class SettingsApiTest(unittest.TestCase):
             self.assertEqual(html.count('class="nav-subitem is-active"'), 1)
             self.assertEqual(html.count('class="settings-tab is-active"'), 1)
             self.assertEqual(html.count('data-setting="'), 64)
+            self.assertEqual(
+                html.count('data-settings-action="restart-service"'),
+                1,
+            )
+            if section != 'backup':
+                self.assertLess(
+                    html.index('data-settings-action="restart-service"'),
+                    html.index('data-settings-action="reset-default"'),
+                )
             for panel in ('general', 'scheduler', 'storage', 'media', 'backup'):
                 self.assertIn(f'data-settings-panel="{panel}"', html)
 

@@ -77,9 +77,11 @@ cp template/config.yaml config/config.yaml
 ```yaml
 services:
   partial-path-scanner:
-    image: zfhxi/partialpathscanner:beta
+    image: zfhxi/partialpathscanner:latest
     container_name: pp-scanner
-    network_mode: host
+    #network_mode: host
+    ports:
+      - 2024:2024
     restart: unless-stopped
     volumes:
       - ./config:/app/config
@@ -91,7 +93,9 @@ services:
   pps-redis:
     image: redis:7.4-alpine
     container_name: pps-redis
-    network_mode: host
+    #network_mode: host
+    ports:
+      - 6379:6379
     restart: unless-stopped
     command:
       - redis-server

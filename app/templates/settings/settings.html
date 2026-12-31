@@ -41,6 +41,15 @@
     </div>
 
     <div class="page-actions settings-page-actions">
+        <span class="settings-restart-status" data-restart-status role="status" hidden>
+            服务正在重启，等待重新连接…
+        </span>
+        <button type="button" class="btn btn-secondary settings-restart-button"
+            data-settings-action="restart-service" data-restart-button title="重启服务">
+            <span class="settings-restart-button__dot" aria-hidden="true"></span>
+            <svg class="icon" aria-hidden="true"><use href="#icon-power"></use></svg>
+            <span data-restart-label>重启服务</span>
+        </button>
         {% if current_section == 'backup' %}
         <button type="button" class="btn btn-secondary" data-settings-action="create-backup">
             <svg class="icon"><use href="#icon-plus"></use></svg>
@@ -476,11 +485,22 @@
                         </label>
                     </div>
 
-                    <div class="settings-provider-panel" data-provider-panel="clouddrive2">
+                    <div class="settings-provider-panel" data-provider-panel="clouddrive2"
+                        data-connection-scope="clouddrive2">
                         <div class="settings-provider-panel__title">
                             <strong>CloudDrive2 连接</strong>
-                            <span class="badge badge--muted">当前提供者配置</span>
+                            <div class="settings-card-head-tools">
+                                <span class="badge badge--muted">当前提供者配置</span>
+                                <button type="button"
+                                    class="btn btn-secondary btn--sm settings-connection-test"
+                                    data-connection-test="clouddrive2">
+                                    <svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                                    <span data-connection-test-label>测试连通性</span>
+                                </button>
+                            </div>
                         </div>
+                        <div class="settings-connection-result"
+                            data-connection-result="clouddrive2" role="status" aria-live="polite" hidden></div>
                         <div class="form-grid settings-form-grid">
                             <label class="form-field" data-field="storage_providers.clouddrive2.host">
                                 <span class="form-label">服务地址</span>
@@ -537,11 +557,22 @@
                         </div>
                     </div>
 
-                    <div class="settings-provider-panel" data-provider-panel="openlist" hidden>
+                    <div class="settings-provider-panel" data-provider-panel="openlist"
+                        data-connection-scope="openlist" hidden>
                         <div class="settings-provider-panel__title">
                             <strong>OpenList 连接</strong>
-                            <span class="badge badge--info">超时仅保存</span>
+                            <div class="settings-card-head-tools">
+                                <span class="badge badge--info">超时仅保存</span>
+                                <button type="button"
+                                    class="btn btn-secondary btn--sm settings-connection-test"
+                                    data-connection-test="openlist">
+                                    <svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                                    <span data-connection-test-label>测试连通性</span>
+                                </button>
+                            </div>
                         </div>
+                        <div class="settings-connection-result"
+                            data-connection-result="openlist" role="status" aria-live="polite" hidden></div>
                         <div class="form-grid settings-form-grid">
                             <label class="form-field" data-field="storage_providers.openlist.host">
                                 <span class="form-label">服务地址</span>
@@ -599,7 +630,7 @@
                     </div>
                 </article>
 
-                <article class="settings-section-card">
+                <article class="settings-section-card" data-connection-scope="redis">
                     <header class="settings-section-card__head">
                         <span class="settings-section-card__icon settings-section-card__icon--sand" aria-hidden="true">
                             <svg class="icon"><use href="#icon-activity"></use></svg>
@@ -608,7 +639,17 @@
                             <h2>Redis 与 Celery</h2>
                             <p>连接缓存、任务队列与 Celery worker 并发策略。</p>
                         </div>
+                        <div class="settings-card-head-tools">
+                            <button type="button"
+                                class="btn btn-secondary btn--sm settings-connection-test"
+                                data-connection-test="redis">
+                                <svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                                <span data-connection-test-label>测试连通性</span>
+                            </button>
+                        </div>
                     </header>
+                    <div class="settings-connection-result"
+                        data-connection-result="redis" role="status" aria-live="polite" hidden></div>
                     <div class="form-grid settings-form-grid">
                         <label class="form-field" data-field="databases.redis.host">
                             <span class="form-label-row">
@@ -735,7 +776,7 @@
                     </div>
                 </article>
 
-                <article class="settings-section-card">
+                <article class="settings-section-card" data-connection-scope="sqlite">
                     <header class="settings-section-card__head">
                         <span class="settings-section-card__icon settings-section-card__icon--logs" aria-hidden="true">
                             <svg class="icon"><use href="#icon-database"></use></svg>
@@ -744,7 +785,17 @@
                             <h2>SQLite 数据库</h2>
                             <p>应用主数据库文件与连接池参数。</p>
                         </div>
+                        <div class="settings-card-head-tools">
+                            <button type="button"
+                                class="btn btn-secondary btn--sm settings-connection-test"
+                                data-connection-test="sqlite">
+                                <svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                                <span data-connection-test-label>测试连通性</span>
+                            </button>
+                        </div>
                     </header>
+                    <div class="settings-connection-result"
+                        data-connection-result="sqlite" role="status" aria-live="polite" hidden></div>
                     <div class="settings-warning-callout settings-warning-callout--danger">
                         <svg class="icon"><use href="#icon-alert"></use></svg>
                         <div>
@@ -804,7 +855,7 @@
                     </div>
                 </div>
 
-                <article class="settings-section-card">
+                <article class="settings-section-card" data-connection-scope="plex">
                     <header class="settings-section-card__head">
                         <span class="settings-section-card__icon" aria-hidden="true">
                             <svg class="icon"><use href="#icon-play"></use></svg>
@@ -813,8 +864,18 @@
                             <h2>Plex</h2>
                             <p>Plex 扫描地址、访问令牌与路径映射；保存即热生效。</p>
                         </div>
-                        <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                        <div class="settings-card-head-tools">
+                            <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                            <button type="button"
+                                class="btn btn-secondary btn--sm settings-connection-test"
+                                data-connection-test="plex">
+                                <svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                                <span data-connection-test-label>测试连通性</span>
+                            </button>
+                        </div>
                     </header>
+                    <div class="settings-connection-result"
+                        data-connection-result="plex" role="status" aria-live="polite" hidden></div>
                     <div class="form-grid settings-form-grid">
                         <label class="form-field form-field--switch" data-field="media_servers.plex.enabled">
                             <span>
@@ -900,7 +961,7 @@
                     </div>
                 </article>
 
-                <article class="settings-section-card">
+                <article class="settings-section-card" data-connection-scope="emby">
                     <header class="settings-section-card__head">
                         <span class="settings-section-card__icon settings-section-card__icon--mint" aria-hidden="true">
                             <svg class="icon"><use href="#icon-play"></use></svg>
@@ -909,8 +970,18 @@
                             <h2>Emby</h2>
                             <p>Emby 服务连接、扫描模式与路径映射；保存即热生效。</p>
                         </div>
-                        <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                        <div class="settings-card-head-tools">
+                            <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                            <button type="button"
+                                class="btn btn-secondary btn--sm settings-connection-test"
+                                data-connection-test="emby">
+                                <svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                                <span data-connection-test-label>测试连通性</span>
+                            </button>
+                        </div>
                     </header>
+                    <div class="settings-connection-result"
+                        data-connection-result="emby" role="status" aria-live="polite" hidden></div>
                     <div class="form-grid settings-form-grid">
                         <label class="form-field form-field--switch" data-field="media_servers.emby.enabled">
                             <span>
@@ -996,7 +1067,7 @@
                     </div>
                 </article>
 
-                <article class="settings-section-card">
+                <article class="settings-section-card" data-connection-scope="embystrm">
                     <header class="settings-section-card__head">
                         <span class="settings-section-card__icon settings-section-card__icon--sand" aria-hidden="true">
                             <svg class="icon"><use href="#icon-layers"></use></svg>
@@ -1005,8 +1076,18 @@
                             <h2>EmbyStrm</h2>
                             <p>STRM 生成、根路径映射、扩展名与清理策略；保存即热生效。</p>
                         </div>
-                        <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                        <div class="settings-card-head-tools">
+                            <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                            <button type="button"
+                                class="btn btn-secondary btn--sm settings-connection-test"
+                                data-connection-test="embystrm">
+                                <svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                                <span data-connection-test-label>测试连通性</span>
+                            </button>
+                        </div>
                     </header>
+                    <div class="settings-connection-result"
+                        data-connection-result="embystrm" role="status" aria-live="polite" hidden></div>
                     <div class="form-grid settings-form-grid">
                         <label class="form-field form-field--switch"
                             data-field="media_servers.embystrm.enabled">

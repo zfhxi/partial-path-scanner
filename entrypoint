@@ -10,4 +10,4 @@ if [ ! -f /app/config/config.yaml ]; then
 fi
 cp /app/template/config.yaml /app/config/config_template.yaml
 
-cd /app && /usr/local/bin/supervisord -c /etc/supervisord.conf
+cd /app && exec /usr/local/bin/supervisord -c /etc/supervisord.conf

@@ -1,23 +1,30 @@
 from __future__ import annotations
 
 import copy
+import configparser
 import hashlib
 import json
 import logging
 import math
 import os
 import re
+import shutil
+import signal
+import sqlite3
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from .logger import configure_logging
+from .logger import _NativeThread, configure_logging, get_log_store_handler
 from .others import str2bool
 from .pytimeparse import timeparse
 
@@ -126,6 +133,53 @@ SENSITIVE_FIELDS = (
 )
 REQUIRED_SECRETS = {'flask.password', 'flask.secret_key'}
 RESET_PROTECTED_FIELDS = set(SENSITIVE_FIELDS) | {'flask.username'}
+
+CONNECTION_TARGET_FIELDS = {
+    'clouddrive2': (
+        'storage_providers.clouddrive2.host',
+        'storage_providers.clouddrive2.username',
+        'storage_providers.clouddrive2.password',
+        'storage_providers.clouddrive2.timeout',
+    ),
+    'openlist': (
+        'storage_providers.openlist.host',
+        'storage_providers.openlist.username',
+        'storage_providers.openlist.password',
+        'storage_providers.openlist.timeout',
+    ),
+    'redis': (
+        'databases.redis.host',
+        'databases.redis.port',
+        'databases.redis.username',
+        'databases.redis.password',
+        'databases.redis.db',
+        'databases.redis.socket_timeout',
+    ),
+    'sqlite': ('databases.sqlite.path',),
+    'plex': (
+        'media_servers.plex.host',
+        'media_servers.plex.token',
+    ),
+    'emby': (
+        'media_servers.emby.host',
+        'media_servers.emby.api_key',
+    ),
+    'embystrm': (
+        'media_servers.embystrm.host',
+        'media_servers.embystrm.api_key',
+    ),
+}
+CONNECTION_TARGET_SECRETS = {
+    'clouddrive2': 'storage_providers.clouddrive2.password',
+    'openlist': 'storage_providers.openlist.password',
+    'redis': 'databases.redis.password',
+    'sqlite': None,
+    'plex': 'media_servers.plex.token',
+    'emby': 'media_servers.emby.api_key',
+    'embystrm': 'media_servers.embystrm.api_key',
+}
+CONNECTION_PROBE_TIMEOUT_SECONDS = 8.0
+REDIS_PROBE_TIMEOUT_SECONDS = 5.0
 
 MEDIA_EXTENSIONS = (
     '.mkv',
@@ -302,6 +356,14 @@ BACKUP_NAME_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.yaml$')
 EXTENSION_RE = re.compile(r'^\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$')
 MAX_AUTO_BACKUPS = 20
 MAX_BACKUP_NOTE_LENGTH = 200
+RESTART_DELAY_SECONDS = 0.8
+RESTART_STRATEGY_CONTAINER = 'container_sigterm'
+RESTART_STRATEGY_SUPERVISORCTL = 'supervisorctl'
+RESTART_STRATEGY_CUSTOM = 'custom'
+SUPERVISOR_CONFIG_PATHS = (
+    '/etc/supervisord.conf',
+    '/etc/supervisor/supervisord.conf',
+)
 _MISSING = object()
 
 
@@ -328,6 +390,10 @@ class ConfigNotFoundError(ConfigServiceError):
 
 
 class InvalidBackupNameError(ConfigServiceError):
+    pass
+
+
+class RestartUnsupportedError(ConfigServiceError):
     pass
 
 
@@ -896,6 +962,662 @@ def _has_write_permission_bits(path, *, require_execute=False):
     return bool(mode & write_bits) and os.access(path, access)
 
 
+def _pid1_command_line():
+    try:
+        raw = Path('/proc/1/cmdline').read_bytes()
+    except OSError:
+        return ''
+    return ' '.join(
+        part.decode('utf-8', 'replace')
+        for part in raw.split(b'\0')
+        if part
+    )
+
+
+def _container_supervisord_available():
+    return (
+        Path('/.dockerenv').is_file()
+        and 'supervisord' in _pid1_command_line().lower()
+    )
+
+
+def _supervisor_config_path():
+    candidates = []
+    configured = os.environ.get('SUPERVISOR_CONFIG', '').strip()
+    if configured:
+        candidates.append(Path(configured))
+    candidates.extend(Path(value) for value in SUPERVISOR_CONFIG_PATHS)
+    seen = set()
+    for candidate in candidates:
+        resolved = candidate.expanduser()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def _supervisor_socket_path(config_path):
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read(config_path, encoding='utf-8')
+        server_url = parser.get('supervisorctl', 'serverurl', fallback='').strip()
+        if server_url.startswith('unix://'):
+            return Path(server_url[len('unix://'):])
+        socket_path = parser.get('unix_http_server', 'file', fallback='').strip()
+        if socket_path:
+            return Path(socket_path)
+    except (OSError, configparser.Error):
+        return None
+    return None
+
+
+def _find_supervisor_control():
+    executable = shutil.which('supervisorctl')
+    if executable is None:
+        fallback = Path('/usr/local/bin/supervisorctl')
+        if fallback.is_file() and os.access(fallback, os.X_OK):
+            executable = str(fallback)
+    if executable is None:
+        return None
+
+    config_path = _supervisor_config_path()
+    if config_path is None:
+        return None
+    socket_path = _supervisor_socket_path(config_path)
+    if socket_path is None or not socket_path.is_socket():
+        return None
+    return executable, config_path
+
+
+def _container_sigterm_executor():
+    os.kill(1, signal.SIGTERM)
+
+
+def _supervisorctl_executor(executable, config_path):
+    subprocess.Popen(
+        [executable, '-c', str(config_path), 'restart', 'all'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        start_new_session=True,
+    )
+
+
+def resolve_restart_plan(app):
+    custom = app.config.get('RESTART_EXECUTOR')
+    if custom is not None:
+        if not callable(custom):
+            raise RestartUnsupportedError('RESTART_EXECUTOR 必须是可调用对象')
+        strategy = str(
+            app.config.get('RESTART_STRATEGY') or RESTART_STRATEGY_CUSTOM
+        ).strip() or RESTART_STRATEGY_CUSTOM
+        return strategy, custom
+
+    if _container_supervisord_available():
+        return RESTART_STRATEGY_CONTAINER, _container_sigterm_executor
+
+    supervisor_control = _find_supervisor_control()
+    if supervisor_control is not None:
+        executable, config_path = supervisor_control
+        return (
+            RESTART_STRATEGY_SUPERVISORCTL,
+            lambda: _supervisorctl_executor(executable, config_path),
+        )
+
+    raise RestartUnsupportedError(
+        '当前运行环境不支持安全重启服务：未检测到容器内 supervisord '
+        '或可用的 supervisorctl 控制通道，请在宿主机或容器平台手动重启。'
+    )
+
+
+def _native_sleep(seconds):
+    if 'gevent.monkey' in sys.modules:
+        try:
+            from gevent import monkey
+
+            sleep = monkey.get_original('time', 'sleep')
+        except Exception:
+            pass
+        else:
+            sleep(seconds)
+            return
+    time.sleep(seconds)
+
+
+def schedule_restart(app, executor, delay_seconds=RESTART_DELAY_SECONDS):
+    scheduler = app.config.get('RESTART_SCHEDULER')
+    if scheduler is not None:
+        if not callable(scheduler):
+            raise RestartUnsupportedError('RESTART_SCHEDULER 必须是可调用对象')
+        scheduler(executor, delay_seconds)
+        return
+
+    def run():
+        try:
+            _native_sleep(delay_seconds)
+            executor()
+        except Exception as exc:
+            logger.error(
+                '延迟重启服务执行失败：error_type=%s error=%s',
+                type(exc).__name__,
+                exc,
+            )
+
+    thread = _NativeThread(
+        target=run,
+        name='settings-restart',
+        daemon=True,
+    )
+    thread.start()
+
+
+def flush_logs_for_restart():
+    get_log_store_handler().flush()
+
+
+def _prepare_connection_config(effective, target, values, clear_secrets=None):
+    errors = {}
+    normalized_target = (
+        target.strip().lower()
+        if isinstance(target, str)
+        else target
+    )
+    candidate = _deep_copy(effective)
+    if normalized_target not in CONNECTION_TARGET_FIELDS:
+        errors['target'] = (
+            'target 必须是 clouddrive2、openlist、redis、sqlite、'
+            'plex、emby 或 embystrm'
+        )
+        return normalized_target, candidate, errors
+
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        errors['values'] = '必须是 JSON 对象'
+        values = {}
+
+    if clear_secrets is None:
+        clear_secrets = []
+    if not isinstance(clear_secrets, (list, tuple)):
+        errors['clear_secrets'] = '必须是字符串数组'
+        clear_secrets = []
+
+    fields = CONNECTION_TARGET_FIELDS[normalized_target]
+    secret_field = CONNECTION_TARGET_SECRETS[normalized_target]
+    clear = set()
+    for field in clear_secrets:
+        if (
+            not isinstance(field, str)
+            or secret_field is None
+            or field != secret_field
+        ):
+            errors['clear_secrets'] = '只能清除当前测试目标对应的敏感凭据'
+            continue
+        clear.add(field)
+
+    flattened, flatten_errors = _flatten_payload(values, fields)
+    errors.update(flatten_errors)
+
+    for field in fields:
+        if field in SENSITIVE_FIELDS:
+            if field in clear:
+                _set_path(candidate, field, '')
+                continue
+            if field not in flattened:
+                continue
+            value = flattened[field]
+            if value is None or value == '':
+                continue
+            if not isinstance(value, str):
+                errors[field] = '必须是字符串'
+                continue
+            _set_path(candidate, field, value)
+            continue
+
+        value = (
+            flattened[field]
+            if field in flattened
+            else _get_path(candidate, field, _MISSING)
+        )
+        try:
+            normalized = _normalize_leaf(field, value)
+        except ValueError as exc:
+            errors[field] = str(exc)
+            continue
+        _set_path(candidate, field, normalized)
+
+    _validate_connection_config(normalized_target, candidate, errors)
+    return normalized_target, candidate, errors
+
+
+def _validate_connection_config(target, config, errors):
+    if target in {'clouddrive2', 'openlist'}:
+        host_field = f'storage_providers.{target}.host'
+        if host_field not in errors and not _valid_url(
+            _get_path(config, host_field, '')
+        ):
+            errors[host_field] = '服务地址必须是有效的 HTTP(S) URL'
+        return
+
+    if target == 'redis':
+        host_field = 'databases.redis.host'
+        host = _get_path(config, host_field, '')
+        if host_field not in errors and (
+            not isinstance(host, str)
+            or not host.strip()
+            or '\x00' in host
+            or '\r' in host
+            or '\n' in host
+        ):
+            errors[host_field] = 'Redis 地址不能为空'
+        return
+
+    if target == 'sqlite':
+        path_field = 'databases.sqlite.path'
+        path_value = _get_path(config, path_field, '')
+        if path_field not in errors and (
+            not isinstance(path_value, str)
+            or not path_value.strip()
+            or '\x00' in path_value
+            or '\r' in path_value
+            or '\n' in path_value
+        ):
+            errors[path_field] = 'SQLite 文件路径不能为空且不能包含控制字符'
+        return
+
+    host_field = f'media_servers.{target}.host'
+    if host_field not in errors and not _valid_url(
+        _get_path(config, host_field, '')
+    ):
+        errors[host_field] = '服务地址必须是有效的 HTTP(S) URL'
+
+
+def _redact_connection_detail(detail, config):
+    text = str(detail or '')
+    for field in SENSITIVE_FIELDS:
+        secret = _get_path(config, field, '')
+        if not isinstance(secret, str) or not secret:
+            continue
+        variants = {secret, quote(secret, safe='')}
+        for variant in sorted(variants, key=len, reverse=True):
+            if variant:
+                text = text.replace(variant, '***')
+    return re.sub(
+        r'https?://[^\s<>"\']+',
+        lambda match: _redact_uri(match.group(0).rstrip('.,;，。；')),
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
+def _probe_clouddrive2(config, _config_path):
+    from .extra_extensions import (
+        _TimeoutCloudDriveClient,
+        find_grpc_error,
+        is_storage_timeout_error,
+    )
+
+    host = _get_path(config, 'storage_providers.clouddrive2.host', '')
+    username = _get_path(config, 'storage_providers.clouddrive2.username', '')
+    password = _get_path(config, 'storage_providers.clouddrive2.password', '')
+    configured_timeout = float(
+        _get_path(config, 'storage_providers.clouddrive2.timeout', 15)
+    )
+    timeout = min(
+        max(configured_timeout, 0.1),
+        CONNECTION_PROBE_TIMEOUT_SECONDS,
+    )
+    client = None
+    try:
+        from clouddrive import CloudDriveFileSystem
+
+        client = _TimeoutCloudDriveClient(host, '', '', timeout)
+        if username:
+            client.login(username, password)
+        CloudDriveFileSystem(client).attr('/')
+        return True, 'CloudDrive2 gRPC 连接正常'
+    except Exception as exc:
+        if is_storage_timeout_error(exc):
+            return False, 'CloudDrive2 连接超时'
+        rpc_error = find_grpc_error(exc)
+        if rpc_error is not None:
+            try:
+                code = rpc_error.code().name
+            except Exception:
+                code = ''
+            if code in {'UNAUTHENTICATED', 'PERMISSION_DENIED'}:
+                return False, 'CloudDrive2 认证失败，请检查用户名或密码'
+            if code in {'DEADLINE_EXCEEDED', 'CANCELLED'}:
+                return False, 'CloudDrive2 连接超时'
+            if code in {'UNAVAILABLE', 'NOT_FOUND'}:
+                return False, 'CloudDrive2 服务不可达'
+        if isinstance(exc, (TimeoutError, OSError)):
+            return False, 'CloudDrive2 服务不可达'
+        return False, 'CloudDrive2 连接测试失败'
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
+def _probe_openlist(config, _config_path):
+    import httpx
+    from openlist import OpenlistClient
+
+    host = _get_path(config, 'storage_providers.openlist.host', '')
+    username = _get_path(config, 'storage_providers.openlist.username', '')
+    password = _get_path(config, 'storage_providers.openlist.password', '')
+    session = httpx.Client(
+        timeout=CONNECTION_PROBE_TIMEOUT_SECONDS,
+        follow_redirects=True,
+    )
+    try:
+        client = OpenlistClient(base_url=host)
+        if username:
+            client.login(
+                username=username,
+                password=password,
+                timeout=CONNECTION_PROBE_TIMEOUT_SECONDS,
+                session=session,
+            )
+            client.me(
+                timeout=CONNECTION_PROBE_TIMEOUT_SECONDS,
+                session=session,
+            )
+            return True, 'OpenList 登录与服务可达性正常'
+        client.ping(
+            timeout=CONNECTION_PROBE_TIMEOUT_SECONDS,
+            session=session,
+        )
+        return True, 'OpenList 服务可达'
+    except OSError as exc:
+        auth_error = isinstance(exc, PermissionError)
+        if len(exc.args) > 1 and isinstance(exc.args[1], dict):
+            auth_error = auth_error or exc.args[1].get('code') in {401, 403}
+        if auth_error:
+            return False, 'OpenList 认证失败，请检查用户名或密码'
+        return False, 'OpenList 请求失败，请检查服务状态'
+    except httpx.TimeoutException:
+        return False, 'OpenList 连接超时'
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in {401, 403}:
+            return False, 'OpenList 认证失败，请检查用户名或密码'
+        return False, f'OpenList 返回 HTTP {exc.response.status_code}'
+    except httpx.HTTPError:
+        return False, 'OpenList 服务不可达'
+    except Exception:
+        return False, 'OpenList 连接测试失败'
+    finally:
+        session.close()
+
+
+def _probe_redis(config, _config_path):
+    import redis
+
+    client = None
+    try:
+        username = _get_path(config, 'databases.redis.username', '')
+        password = _get_path(config, 'databases.redis.password', '')
+        client = redis.Redis(
+            host=_get_path(config, 'databases.redis.host', ''),
+            port=int(_get_path(config, 'databases.redis.port', 6379)),
+            db=int(_get_path(config, 'databases.redis.db', 0)),
+            username=username or None,
+            password=password or None,
+            socket_connect_timeout=REDIS_PROBE_TIMEOUT_SECONDS,
+            socket_timeout=REDIS_PROBE_TIMEOUT_SECONDS,
+            decode_responses=True,
+        )
+        if not client.ping():
+            return False, 'Redis PING 未返回成功'
+        return True, 'Redis PING 正常'
+    except redis.exceptions.AuthenticationError:
+        return False, 'Redis 认证失败，请检查用户名或密码'
+    except redis.exceptions.TimeoutError:
+        return False, 'Redis 连接超时'
+    except redis.exceptions.ConnectionError:
+        return False, 'Redis 服务不可达'
+    except redis.exceptions.RedisError:
+        return False, 'Redis 连接测试失败'
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
+def _probe_sqlite(config, config_path):
+    raw_path = _get_path(config, 'databases.sqlite.path', '')
+    configured_path = Path(raw_path).expanduser()
+    if configured_path.is_absolute():
+        db_path = configured_path
+    else:
+        db_path = Path(config_path).expanduser().absolute().parent / configured_path
+    try:
+        db_path = db_path.resolve(strict=True)
+    except FileNotFoundError:
+        return False, 'SQLite 文件不存在'
+    except OSError:
+        return False, 'SQLite 文件路径无法访问'
+
+    if not db_path.is_file():
+        return False, 'SQLite 路径不是普通文件'
+    parent = db_path.parent
+    if not parent.is_dir():
+        return False, 'SQLite 所在目录不存在'
+    if not _has_write_permission_bits(parent, require_execute=True):
+        return False, 'SQLite 所在目录不可写'
+    if not os.access(db_path, os.R_OK):
+        return False, 'SQLite 文件不可读'
+    if not _has_write_permission_bits(db_path):
+        return False, 'SQLite 文件不可写'
+
+    try:
+        with db_path.open('rb') as file:
+            header = file.read(16)
+    except OSError:
+        return False, 'SQLite 文件不可读'
+    if header != b'SQLite format 3\x00':
+        return False, 'SQLite 文件格式无效'
+
+    connection = None
+    try:
+        connection = sqlite3.connect(
+            f'{db_path.as_uri()}?mode=ro',
+            uri=True,
+            timeout=REDIS_PROBE_TIMEOUT_SECONDS,
+        )
+        connection.execute('PRAGMA query_only = ON')
+        row = connection.execute('SELECT 1').fetchone()
+        if not row or row[0] != 1:
+            return False, 'SQLite 只读查询未返回预期结果'
+        return True, 'SQLite 只读查询正常'
+    except sqlite3.Error:
+        return False, 'SQLite 数据库无法打开或已损坏'
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def _connection_endpoint(host, path):
+    parsed = urlsplit(host.strip())
+    base_path = parsed.path.rstrip('/')
+    return urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            f'{base_path}{path}',
+            '',
+            '',
+        )
+    )
+
+
+def _probe_http_get(url, headers, timeout=CONNECTION_PROBE_TIMEOUT_SECONDS):
+    import urllib3
+
+    pool = urllib3.PoolManager(
+        timeout=urllib3.Timeout(connect=timeout, read=timeout),
+        retries=False,
+    )
+    response = None
+    try:
+        response = pool.request(
+            'GET',
+            url,
+            headers=headers,
+            redirect=False,
+            retries=False,
+            preload_content=True,
+        )
+        return {
+            'status': int(response.status),
+            'data': bytes(response.data or b''),
+            'error': '',
+        }
+    except urllib3.exceptions.TimeoutError:
+        return {'status': None, 'data': b'', 'error': 'timeout'}
+    except urllib3.exceptions.SSLError:
+        return {'status': None, 'data': b'', 'error': 'tls'}
+    except urllib3.exceptions.HTTPError:
+        return {'status': None, 'data': b'', 'error': 'network'}
+    finally:
+        if response is not None:
+            try:
+                response.release_conn()
+            except Exception:
+                pass
+        pool.clear()
+
+
+def _connection_http_failure(label, result):
+    error = result.get('error')
+    if error == 'timeout':
+        return '连接超时'
+    if error == 'tls':
+        return f'{label} TLS 连接失败'
+    return f'{label} 服务不可达'
+
+
+def _probe_plex(config, _config_path):
+    host = _get_path(config, 'media_servers.plex.host', '')
+    token = _get_path(config, 'media_servers.plex.token', '')
+    result = _probe_http_get(
+        _connection_endpoint(host, '/library/sections'),
+        {
+            'X-Plex-Token': token,
+            'Accept': 'application/json',
+        },
+    )
+    if result['error']:
+        return False, _connection_http_failure('Plex', result)
+    if result['status'] in {401, 403}:
+        return False, 'Plex Token 无效或无权限'
+    if result['status'] != 200:
+        return False, f'Plex 返回 HTTP {result["status"]}'
+
+    library_count = None
+    try:
+        payload = json.loads(result['data'].decode('utf-8'))
+        container = payload.get('MediaContainer', {}) if isinstance(payload, dict) else {}
+        if isinstance(container, dict):
+            raw_count = container.get('size')
+            directories = container.get('Directory')
+            if isinstance(raw_count, int) and not isinstance(raw_count, bool):
+                library_count = raw_count
+            elif isinstance(raw_count, str) and raw_count.isdigit():
+                library_count = int(raw_count)
+            elif isinstance(directories, list):
+                library_count = len(directories)
+    except (UnicodeError, ValueError):
+        library_count = None
+
+    if library_count is not None and library_count >= 0:
+        return True, f'Plex 连接正常，发现 {library_count} 个媒体库'
+    return True, 'Plex 连接正常'
+
+
+def _probe_emby_target(target, config, _config_path):
+    label = 'EmbyStrm' if target == 'embystrm' else 'Emby'
+    host = _get_path(config, f'media_servers.{target}.host', '')
+    api_key = _get_path(config, f'media_servers.{target}.api_key', '')
+    result = _probe_http_get(
+        _connection_endpoint(host, '/System/Info'),
+        {
+            'X-Emby-Token': api_key,
+            'Accept': 'application/json',
+        },
+    )
+    if result['error']:
+        return False, _connection_http_failure(label, result)
+    if result['status'] in {401, 403}:
+        return False, f'{label} API Key 无效或无权限'
+    if result['status'] != 200:
+        return False, f'{label} 返回 HTTP {result["status"]}'
+
+    version = ''
+    try:
+        payload = json.loads(result['data'].decode('utf-8'))
+        candidate = payload.get('Version', '') if isinstance(payload, dict) else ''
+        if isinstance(candidate, str) and re.fullmatch(
+            r'[0-9A-Za-z._+-]{1,32}',
+            candidate,
+        ):
+            version = candidate
+    except (UnicodeError, ValueError):
+        version = ''
+    if version:
+        return True, f'{label} 连接正常（版本 {version}）'
+    return True, f'{label} 连接正常'
+
+
+def _probe_emby(config, config_path):
+    return _probe_emby_target('emby', config, config_path)
+
+
+def _probe_embystrm(config, config_path):
+    return _probe_emby_target('embystrm', config, config_path)
+
+
+def probe_connection(target, config, config_path):
+    handlers = {
+        'clouddrive2': _probe_clouddrive2,
+        'openlist': _probe_openlist,
+        'redis': _probe_redis,
+        'sqlite': _probe_sqlite,
+        'plex': _probe_plex,
+        'emby': _probe_emby,
+        'embystrm': _probe_embystrm,
+    }
+    started = time.perf_counter()
+    try:
+        ok, detail = handlers[target](config, config_path)
+    except Exception as exc:
+        logger.warning(
+            '连接探测异常：target=%s error_type=%s',
+            target,
+            type(exc).__name__,
+        )
+        ok, detail = False, '探测失败，请检查服务地址、凭据或网络连通性'
+    latency_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+    detail = _redact_connection_detail(
+        detail or ('连接成功' if ok else '连接测试失败'),
+        config,
+    )
+    return {
+        'target': target,
+        'ok': bool(ok),
+        'latency_ms': latency_ms,
+        'detail': detail,
+    }
+
+
 class ConfigService:
     """Read, validate, persist and apply PPS YAML configuration."""
 
@@ -1318,6 +2040,23 @@ class ConfigService:
                 'loaded_version': self._loaded_version,
                 'disk_version': disk_version,
             }
+
+    def test_connection(self, target, values=None, clear_secrets=None):
+        with self._lock:
+            _, effective, _ = self._load_state()
+            normalized_target, candidate, errors = _prepare_connection_config(
+                effective,
+                target,
+                values,
+                clear_secrets,
+            )
+            if errors:
+                raise ConfigValidationError(errors)
+            return probe_connection(
+                normalized_target,
+                candidate,
+                self.config_path,
+            )
 
     def _logging_effective_values(self, config, app_config=None):
         values = {}

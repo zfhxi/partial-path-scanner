@@ -229,6 +229,16 @@
 - 保存按生效边界分类：媒体服务、日志、默认调度间隔和文件变更处理器等 A 类字段立即热应用；
   监听地址、凭据、数据库、存储提供者、时区与跨设备同步等 B 类字段记录在
   `pending_restart_fields`，重启容器后生效。
+- `POST /settings/restart/` 在返回浏览器响应前刷新 SQLite 日志队列，并通过独立原生 OS
+  线程延迟约 `0.8` 秒执行重启，兼容 gevent 且避免响应尚未送达就断开连接。镜像
+  `entrypoint` 使用 `exec` 启动 `supervisord`，容器内优先向 PID 1 发送 `SIGTERM`，由
+  Docker 的 `restart: unless-stopped` 拉起全新容器；未满足该条件时安全回退到
+  `supervisorctl restart all`。未检测到任何受支持托管方式时返回 `503`，不会盲目停机。
+  可通过 `RESTART_EXECUTOR` / `RESTART_SCHEDULER` 注入测试执行器与调度器。
+- 设置页操作区在「恢复默认」左侧提供「重启服务」按钮，存在待重启字段时显示醒目标识；
+  点击后二次确认并提醒未保存改动不会被自动保存。重启期间禁用按钮并轮询
+  `GET /settings/config/`，忽略短暂的网络错误与 `502` / `503` / `504`；恢复后刷新快照并
+  提示成功，跳转登录页时提示重新登录，超过约 `45` 秒则提示检查监听地址或端口变更。
 - 每次保存、恢复默认或回滚前在配置目录的 `backups/` 中创建 `0600` 自动备份，目录权限为
   `0700`；配置通过同目录临时文件、`fsync` 与 `os.replace` 原子写入。自动备份只保留最近
   20 份，手动备份不参与淘汰。
@@ -268,7 +278,9 @@
 
 - 不再需要 `FLOWER_*` 环境变量。
 - 容器只启动 Web 进程和 Celery Worker 两个应用进程，另由 Supervisor 管理。
-- `entrypoint` 改为 POSIX `/bin/sh` 可执行脚本，移除对 Alpine 中不存在的 Bash 的依赖。
+- `entrypoint` 改为 POSIX `/bin/sh` 可执行脚本，移除对 Alpine 中不存在的 Bash 的依赖；
+  最终通过 `exec` 启动 `supervisord`，使其作为 PID 1 接收容器 `SIGTERM` 并优雅停止全部
+  子进程。
 - 运行日志改为 `/app/log/logs.db`（SQLite WAL）；旧 `log/app.log`、`log/celery_task.log`
   不再作为结构化日志数据源，可在确认不再需要后单独归档清理。
 
