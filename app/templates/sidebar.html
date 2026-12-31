@@ -1,3 +1,4 @@
+{% set active_settings_section = settings_section|default('general') %}
 <aside class="sidebar">
     <a class="brand" href="{{ url_for('index_bp.index', page='monitor') }}" aria-label="局部扫描首页">
         <span class="brand__mark" aria-hidden="true">
@@ -36,6 +37,57 @@
             <span>运行日志</span>
             <i class="nav-item__dot" aria-hidden="true"></i>
         </a>
+
+        <div class="nav-group nav-group--settings {{ 'is-expanded' if sidebar_active == 'settings' else '' }}"
+            data-settings-nav-group>
+            <a class="nav-item nav-item--settings {{ 'is-active' if sidebar_active == 'settings' else '' }}"
+                data-nav="settings"
+                href="{{ url_for('index_bp.index', page='settings', section='general') }}"
+                aria-controls="settings-subnav"
+                aria-expanded="{{ 'true' if sidebar_active == 'settings' else 'false' }}"
+                {% if sidebar_active == 'settings' %}aria-current="page"{% endif %}>
+                <svg class="icon"><use href="#icon-sliders"></use></svg>
+                <span>系统设置</span>
+                <svg class="icon nav-item__chevron" aria-hidden="true"><use href="#icon-chevron"></use></svg>
+            </a>
+
+            <div class="nav-tree" id="settings-subnav" data-settings-subnav
+                aria-label="系统设置子菜单"
+                aria-hidden="{{ 'false' if sidebar_active == 'settings' else 'true' }}">
+                <div class="nav-tree__inner">
+                    <a class="nav-subitem {{ 'is-active' if sidebar_active == 'settings' and active_settings_section == 'general' else '' }}"
+                        data-settings-section="general"
+                        href="{{ url_for('index_bp.index', page='settings', section='general') }}"
+                        {% if sidebar_active == 'settings' and active_settings_section == 'general' %}aria-current="page"{% endif %}>
+                        <span>基础与安全</span>
+                    </a>
+                    <a class="nav-subitem {{ 'is-active' if sidebar_active == 'settings' and active_settings_section == 'scheduler' else '' }}"
+                        data-settings-section="scheduler"
+                        href="{{ url_for('index_bp.index', page='settings', section='scheduler') }}"
+                        {% if sidebar_active == 'settings' and active_settings_section == 'scheduler' %}aria-current="page"{% endif %}>
+                        <span>调度与 Webhook</span>
+                    </a>
+                    <a class="nav-subitem {{ 'is-active' if sidebar_active == 'settings' and active_settings_section == 'storage' else '' }}"
+                        data-settings-section="storage"
+                        href="{{ url_for('index_bp.index', page='settings', section='storage') }}"
+                        {% if sidebar_active == 'settings' and active_settings_section == 'storage' %}aria-current="page"{% endif %}>
+                        <span>存储与数据库</span>
+                    </a>
+                    <a class="nav-subitem {{ 'is-active' if sidebar_active == 'settings' and active_settings_section == 'media' else '' }}"
+                        data-settings-section="media"
+                        href="{{ url_for('index_bp.index', page='settings', section='media') }}"
+                        {% if sidebar_active == 'settings' and active_settings_section == 'media' %}aria-current="page"{% endif %}>
+                        <span>媒体服务</span>
+                    </a>
+                    <a class="nav-subitem {{ 'is-active' if sidebar_active == 'settings' and active_settings_section == 'backup' else '' }}"
+                        data-settings-section="backup"
+                        href="{{ url_for('index_bp.index', page='settings', section='backup') }}"
+                        {% if sidebar_active == 'settings' and active_settings_section == 'backup' %}aria-current="page"{% endif %}>
+                        <span>备份与恢复</span>
+                    </a>
+                </div>
+            </div>
+        </div>
     </nav>
 
     <div class="sidebar__footer">

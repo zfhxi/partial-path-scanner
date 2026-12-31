@@ -409,6 +409,23 @@
         const notch = nav.querySelector('.nav-notch');
         if (!notch) return null;
         const items = Array.from(nav.querySelectorAll('.nav-item'));
+        const settingsGroup = nav.querySelector('[data-settings-nav-group]');
+        const settingsTrigger = settingsGroup
+            ? nav.querySelector('.nav-item[data-nav="settings"]')
+            : null;
+        const settingsSubmenu = settingsGroup
+            ? nav.querySelector('[data-settings-subnav]')
+            : null;
+        const settingsLinks = settingsGroup
+            ? Array.from(nav.querySelectorAll('[data-settings-section]'))
+            : [];
+        const settingsSections = ['general', 'scheduler', 'storage', 'media', 'backup'];
+        let resizeObserver = null;
+
+        function normalizeSettingsSection(value) {
+            const section = String(value ?? '').trim().toLowerCase();
+            return settingsSections.includes(section) ? section : 'general';
+        }
 
         const place = (item, immediate = false) => {
             if (!item) return;
@@ -434,15 +451,107 @@
             return true;
         };
 
+        const setSettingsExpanded = (expanded, immediate = false) => {
+            if (!settingsGroup) return;
+            const nextExpanded = Boolean(expanded);
+            settingsGroup.classList.toggle('is-expanded', nextExpanded);
+            if (settingsTrigger) {
+                settingsTrigger.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+            }
+            if (settingsSubmenu) {
+                settingsSubmenu.setAttribute('aria-hidden', nextExpanded ? 'false' : 'true');
+            }
+            settingsLinks.forEach((link) => {
+                if (nextExpanded) link.removeAttribute('tabindex');
+                else link.setAttribute('tabindex', '-1');
+            });
+            if (immediate) sync(true);
+        };
+
+        const setSettingsSection = (section, immediate = false) => {
+            if (!settingsGroup) return;
+            const normalized =
+                section === null || section === undefined || section === ''
+                    ? ''
+                    : normalizeSettingsSection(section);
+            settingsLinks.forEach((link) => {
+                const name =
+                    (link.dataset && link.dataset.settingsSection) ||
+                    link.getAttribute('data-settings-section') ||
+                    '';
+                const isActive = normalized !== '' && name === normalized;
+                link.classList.toggle('is-active', isActive);
+                if (isActive) link.setAttribute('aria-current', 'page');
+                else link.removeAttribute('aria-current');
+            });
+            if (immediate) sync(true);
+        };
+
         const sync = (immediate = false) => {
             const active = nav.querySelector('.nav-item.is-active');
             if (active) place(active, immediate);
         };
 
+        const syncUrl = (url, immediate = false) => {
+            const name = pageNameForUrl(url);
+            if (!name) return false;
+            setActive(name, immediate);
+            if (name === 'settings') {
+                setSettingsSection(url.searchParams.get('section') || 'general', immediate);
+                setSettingsExpanded(true, immediate);
+            } else {
+                setSettingsSection('', immediate);
+                setSettingsExpanded(false, immediate);
+            }
+            sync(immediate);
+            return true;
+        };
+
         window.addEventListener('resize', debounce(() => sync(true), 120));
+        if (settingsSubmenu) {
+            settingsSubmenu.addEventListener('transitionend', debounce(() => sync(true), 20));
+        }
+        if (settingsTrigger && settingsGroup) {
+            settingsTrigger.addEventListener('click', (event) => {
+                const currentUrl = new URL(window.location.href);
+                if (pageNameForUrl(currentUrl) !== 'settings') return;
+                const compactViewport =
+                    typeof window.matchMedia === 'function' &&
+                    window.matchMedia('(max-width: 960px)').matches;
+                if (compactViewport) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const expanded = settingsGroup.classList.contains('is-expanded');
+                setSettingsExpanded(!expanded, false);
+                if (typeof window.requestAnimationFrame === 'function') {
+                    window.requestAnimationFrame(() => sync(true));
+                } else {
+                    window.setTimeout(() => sync(true), 0);
+                }
+            });
+        }
+
+        const ResizeObserverConstructor =
+            window.ResizeObserver ||
+            (typeof ResizeObserver === 'function' ? ResizeObserver : null);
+        if (ResizeObserverConstructor) {
+            resizeObserver = new ResizeObserverConstructor(() => sync(true));
+            resizeObserver.observe(nav);
+            if (settingsGroup) resizeObserver.observe(settingsGroup);
+        }
+
         place(nav.querySelector('.nav-item.is-active'), true);
         notch.classList.add('is-ready');
-        return { setActive, sync };
+        return {
+            setActive,
+            setSettingsExpanded,
+            setSettingsSection,
+            sync,
+            syncUrl,
+            destroy() {
+                if (resizeObserver) resizeObserver.disconnect();
+            },
+        };
     }
 
     function initDialogs() {
@@ -1142,7 +1251,7 @@
         const path = normalizedPath(url);
         if (path === '/') {
             const page = url.searchParams.get('page') || 'monitor';
-            return ['monitor', 'files', 'logs'].includes(page) ? page : null;
+            return ['monitor', 'files', 'logs', 'settings'].includes(page) ? page : null;
         }
         if (path === '/files' || path.startsWith('/files/')) return 'files';
         if (path === '/logs') return 'logs';
@@ -1280,7 +1389,12 @@
 
     function syncSidebarForUrl(url, immediate = false) {
         const name = pageNameForUrl(url);
-        if (name && sidebarController) sidebarController.setActive(name, immediate);
+        if (!name || !sidebarController) return;
+        if (typeof sidebarController.syncUrl === 'function') {
+            sidebarController.syncUrl(url, immediate);
+        } else {
+            sidebarController.setActive(name, immediate);
+        }
     }
 
     async function navigate(url, options = {}) {
@@ -1410,7 +1524,11 @@
         } catch (error) {
             if (isAbortError(error) || sequence !== navigationSequence) return false;
             if (optimisticPage && previousPage && sidebarController) {
-                sidebarController.setActive(previousPage, true);
+                if (typeof sidebarController.syncUrl === 'function') {
+                    sidebarController.syncUrl(new URL(window.location.href), true);
+                } else {
+                    sidebarController.setActive(previousPage, true);
+                }
             }
             const message =
                 error instanceof NavigationError
@@ -1437,7 +1555,7 @@
         const previousPage = currentPageName();
         const targetPage = pageNameForUrl(url);
         if (targetPage && sidebarController) {
-            sidebarController.setActive(targetPage, false);
+            syncSidebarForUrl(url, false);
         }
         closeMobileSidebar();
         if (url.href === window.location.href) {
@@ -1503,6 +1621,7 @@
         initDialogs();
         sidebarController = initSidebarNotch();
         renderedUrl = new URL(window.location.href);
+        syncSidebarForUrl(renderedUrl, true);
         if (
             document.body &&
             !document.body.classList.contains('auth-page') &&
@@ -1525,6 +1644,9 @@
         createTablePagination,
         registerPage,
         reloadCurrentPage,
+        refreshSidebar(immediate = true) {
+            if (sidebarController) sidebarController.sync(immediate);
+        },
         pjax: {
             navigate,
             isEligibleLink,
@@ -1532,6 +1654,7 @@
             isAuthUrl,
             isDownloadUrl,
             pageNameForUrl,
+            syncSidebarForUrl,
             mountPage,
             unmountPage: unmountCurrentPage,
         },

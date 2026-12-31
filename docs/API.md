@@ -33,13 +33,19 @@ JSON 接口成功时返回：
 | `GET` | `/?page=files` | 目录浏览根目录 |
 | `GET` | `/?page=files&path=%2F115open` | 浏览指定云端目录；`path` 使用规范 URL 编码 |
 | `GET` | `/?page=logs` | 运行日志页 |
+| `GET` | `/?page=settings` | 系统设置页，默认进入 `general` 分组 |
+| `GET` | `/?page=settings&section=<section>` | 系统设置的指定分组；`section` 可为 `general`、`scheduler`、`storage`、`media`、`backup`，无效分组返回 `404` |
 | `GET` | `/?page=login` | 登录页的统一查询入口；保留 `/auth/login/` 兼容 |
 
-三个工作台页面统一由 `GET /` 按 `page` 参数分发；未知 `page` 返回 `404`。`page=files` 的 `path` 参数可省略，默认 `/`，服务端会补全前导 `/`、合并多余斜杠并拒绝包含 `..` 的路径穿越请求（返回 `400`）。页面内部的面包屑和子目录链接同样使用 `/?page=files&path=...`，其中 `/` 编码为 `%2F`，中文、空格及特殊字符使用规范 URL 编码。
+四个工作台页面统一由 `GET /` 按 `page` 参数分发；未知 `page` 返回 `404`。`page=files` 的 `path` 参数可省略，默认 `/`，服务端会补全前导 `/`、合并多余斜杠并拒绝包含 `..` 的路径穿越请求（返回 `400`）。页面内部的面包屑和子目录链接同样使用 `/?page=files&path=...`，其中 `/` 编码为 `%2F`，中文、空格及特殊字符使用规范 URL 编码。
 
 未登录访问工作台时，Flask-Login 仍按既有配置跳转到 `/auth/login/?next=...`；`GET /?page=login` 提供等价登录页展示入口，登录表单仍提交到 `POST /auth/login/`，登出仍使用 `/auth/logout/`。
 
 旧页面路径 `/files/`、`/files/<path>/`、`/logs/` 返回 `302`，分别重定向到 `/?page=files`、`/?page=files&path=%2F<path>`、`/?page=logs`；旧入口 `/index/`、`/monitor/` 页面路由和重复的 `/auth/register` 代码已移除。`/monitor/list/`、`/monitor/dirs/`、`/logs/content/`、`/logs/download/` 等 JSON、轮询和附件接口仍保持原路径，不随页面 URL 变化。
+
+兼容入口 `GET /settings/` 不渲染页面，固定以 `302` 跳转到
+`/?page=settings&section=general`。设置页的五个 `section` 为 `general`、`scheduler`、
+`storage`、`media`、`backup`，省略时使用 `general`。
 
 ### 目录浏览错误
 
@@ -478,6 +484,355 @@ Content-Type: application/json
 - `create`、`delete`、`rename` 分别转换为创建、删除、移动 / 重命名处理。
 - 接口按来源地址限流，默认 `1/second`，使用 Redis 作为限流存储。
 - 开启 `sync_other_device_enabled` 后，原始通知会异步转发到 `sync_other_device_url`。
+
+## 系统设置 API
+
+系统设置页与以下全部接口都要求已登录会话。9 个 JSON / 附件接口统一使用
+`{"status": "success"|"error", "message": "...", "data": {...}}` 包装；密码校验失败和
+附件导出除外，具体响应见各端点。JSON 写接口为 `PUT`、`POST`、`DELETE`，浏览器携带
+`Origin`（或回退到 `Referer`）时必须与当前请求同源，否则返回 HTTP `403`；缺失这两个
+浏览器头时允许非浏览器客户端调用。经反向代理终止 HTTPS 时，服务接受代理写入的
+`X-Forwarded-Proto` 作为外部 scheme，但仍严格校验 host 与端口。
+
+### 敏感凭据与版本
+
+以下 8 个 C 类字段在任何读取、保存响应和 `config_snapshot` 中始终返回 `""`，明文只在
+`config.yaml` 内保存：
+
+| 字段 |
+| --- |
+| `flask.password` |
+| `flask.secret_key` |
+| `databases.redis.password` |
+| `storage_providers.clouddrive2.password` |
+| `storage_providers.openlist.password` |
+| `media_servers.plex.token` |
+| `media_servers.emby.api_key` |
+| `media_servers.embystrm.api_key` |
+
+`secrets_status` 为上述 8 个键逐一返回布尔值，`true` 表示磁盘配置已有非空值，`false`
+表示未配置。保存时 `null` 或 `""` 表示保持原值；非空字符串表示替换；在
+`clear_secrets` 中显式列出的非必填凭据会清空为 `""`。`flask.password` 与
+`flask.secret_key` 禁止清除，否则返回 `400`。
+
+`loaded_version` 是进程启动时配置快照的 SHA-256 指纹，`disk_version` 是当前磁盘配置的
+SHA-256 指纹。`pending_restart` 表示当前是否仍存在与启动快照不同的重启生效字段，
+`pending_restart_fields` 是对应的去重有序字段路径列表。
+
+### A 类热生效与 B 类重启生效
+
+保存、回滚或恢复默认值后，以下字段立即在当前 Web 进程生效：
+
+- `media_servers.*`：更新 `MEDIA_SERVERS` 并重建所有启用中的监控调度 job；
+- `flask.scheduler.default_interval`：更新运行中的默认间隔；
+- `flask.filechangehandler.{timer_interval,allowed_exts,allowed_path_keywords}`：
+  立即刷新文件变更处理器内存属性；
+- `logging.*`：立即重新配置 Web 进程日志。存在 `LOG_*` 环境变量覆写时会返回
+  `env_overrides` 与警告；Celery worker 仍需重启才能同步日志设置。
+
+以下字段写入磁盘后只在重启进程时生效，并进入 `pending_restart_fields`：
+`flask.{host,port,username,password,secret_key}`、
+`flask.scheduler.timezone`、`flask.filechangehandler.{sync_other_device_enabled,sync_other_device_url}`、
+`databases.*`、`storage_providers.*`。若通过保存或回滚使这些字段重新与启动快照一致，
+对应项会自动从待重启列表移除。
+
+### 读取配置
+
+```http
+GET /settings/config/
+```
+
+成功响应：
+
+```json
+{
+  "status": "success",
+  "message": "配置读取成功",
+  "data": {
+    "config": {
+      "flask": { "host": "0.0.0.0", "port": 2024, "password": "", "secret_key": "" },
+      "logging": { "level": "INFO", "retention_days": 7, "max_entries": 20000, "max_db_mb": 10 }
+    },
+    "secrets_status": {
+      "flask.password": true,
+      "flask.secret_key": true,
+      "databases.redis.password": true,
+      "storage_providers.clouddrive2.password": true,
+      "storage_providers.openlist.password": false,
+      "media_servers.plex.token": false,
+      "media_servers.emby.api_key": false,
+      "media_servers.embystrm.api_key": false
+    },
+    "env_overrides": {
+      "logging.level": { "env": "LOG_LEVEL", "value": "DEBUG" }
+    },
+    "env_readonly": {
+      "FLASK_DEBUG": "0",
+      "UPDATE_MTIME_ON_STARTUP": "False",
+      "UPDATE_MTIME_OF_ALL": "False",
+      "RATELIMIT_STORAGE_URI": "redis://***@127.0.0.1:6379/0"
+    },
+    "pending_restart": false,
+    "pending_restart_fields": [],
+    "config_writable": true,
+    "config_path": "/config/config.yaml",
+    "loaded_version": "64位SHA-256",
+    "disk_version": "64位SHA-256"
+  }
+}
+```
+
+- `config` 返回默认值与磁盘配置合并后的完整映射，并包含所有未知 / 遗留键；8 个敏感字段固定为 `""`。
+- `env_overrides` 只列出实际存在的 `LOG_LEVEL`、`LOG_RETENTION_DAYS`、`LOG_MAX_ENTRIES`、
+  `LOG_MAX_DB_MB`。
+- `env_readonly` 固定列出 `FLASK_DEBUG`、`UPDATE_MTIME_ON_STARTUP`、`UPDATE_MTIME_OF_ALL`、
+  `RATELIMIT_STORAGE_URI`；URI 内的用户名和密码会脱敏。
+
+### 保存分组配置
+
+```http
+PUT /settings/config/
+Content-Type: application/json
+```
+
+```json
+{
+  "section": "general",
+  "values": {
+    "flask.port": 2025,
+    "flask.password": "",
+    "logging.level": "DEBUG"
+  },
+  "clear_secrets": []
+}
+```
+
+- `section` 只能是 `general`、`scheduler`、`storage`、`media`。
+- `values` 可使用完整点号路径，也可使用与 `config.yaml` 相同的嵌套对象；只允许该分组的已知字段。
+- 保存前会严格校验端口、正整数范围、时区、间隔格式、启用状态下的 HTTP(S) URL、扩展名和映射规则。
+- `allowed_exts`、`video_exts`、`metadata_exts` 自动转小写并补前导点，`ssa` / `sup` 会规范为 `.ssa` / `.sup`。
+- 保存只深度合并当前修改字段；`MONITORED_FOLDERS`、`flask.scheduler.api_enabled` 等未知键原样保留。
+- 保存前在 `<配置目录>/backups/` 创建 `auto-save-YYYYMMDD-HHMMSS.yaml`，随后通过同目录临时文件、
+  `fsync` 和 `os.replace` 原子写入。目录权限为 `0700`，备份文件权限为 `0600`。
+- Redis 数据 DB 与 Celery DB 相同时给出警告；Emby 与 EmbyStrm 同时启用且 host 相同时给出警告。
+  警告不阻止保存。
+
+成功响应：
+
+```json
+{
+  "status": "success",
+  "message": "配置保存成功",
+  "data": {
+    "applied_hot": ["logging.level"],
+    "requires_restart": true,
+    "pending_restart": true,
+    "pending_restart_fields": ["flask.port"],
+    "backup_created": { "name": "auto-save-20261231-120000.yaml", "kind": "auto" },
+    "warnings": ["日志设置在 Web 进程即时生效，但 Celery worker 需重启后才能同步。"],
+    "config_snapshot": {}
+  }
+}
+```
+
+`requires_restart` 表示本次操作是否改动了 B 类字段；`pending_restart` 表示操作完成后全局是否
+仍有待重启项。`config_snapshot` 是写入后的完整配置映射（含默认值、未知键，8 个敏感字段固定
+为 `""`），可直接替换页面当前配置缓存。
+
+校验失败返回 HTTP `400`：
+
+```json
+{
+  "status": "error",
+  "message": "配置校验失败",
+  "data": {
+    "errors": {
+      "flask.port": "flask.port 必须在 1 到 65535 之间"
+    }
+  }
+}
+```
+
+### 分模块恢复默认
+
+```http
+POST /settings/reset-defaults/
+Content-Type: application/json
+```
+
+```json
+{
+  "section": "scheduler",
+  "preview": true
+}
+```
+
+安全默认重置永不修改 8 个敏感凭据，也永不重置 `flask.username`；这些字段不会出现在
+`changes` 中。`preview` 为 `true` 时仅返回：
+
+```json
+{
+  "status": "success",
+  "message": "默认配置预览生成成功",
+  "data": {
+    "changes": [
+      {
+        "field": "flask.scheduler.default_interval",
+        "current": "2h",
+        "default": "1d",
+        "requires_restart": false
+      }
+    ]
+  }
+}
+```
+
+`preview: false` 会先创建 `auto-reset-defaults-*.yaml` 再应用。响应包含 `changes`，以及上节
+保存响应中的 `applied_hot`、`requires_restart`、`pending_restart`、`pending_restart_fields`、
+`backup_created`、`warnings`、`config_snapshot`。
+
+### 备份列表
+
+```http
+GET /settings/backups/
+```
+
+```json
+{
+  "status": "success",
+  "message": "备份列表读取成功",
+  "data": {
+    "backups": [
+      {
+        "name": "manual-20261231-120500.yaml",
+        "kind": "manual",
+        "size_bytes": 2048,
+        "size_display": "2.0 KB",
+        "created_at": "2026-12-31T12:05:00Z",
+        "note": "升级前"
+      }
+    ],
+    "backup_dir": "/config/backups",
+    "max_auto_backups": 20
+  }
+}
+```
+
+列表按创建时间倒序；`kind` 为 `auto`、`manual`，其他符合文件名规则的既有 YAML
+备份归为 `other`。自动备份超过 20 份时只淘汰 `auto-*.yaml` 中最旧的记录，不会删除
+`manual-*.yaml`。
+
+### 创建手动备份
+
+```http
+POST /settings/backups/
+Content-Type: application/json
+```
+
+```json
+{ "note": "升级前" }
+```
+
+`note` 可省略，最长 200 个字符。服务复制当前 YAML 并创建
+`manual-YYYYMMDD-HHMMSS.yaml`，成功响应：
+
+```json
+{
+  "status": "success",
+  "message": "手动备份创建成功",
+  "data": {
+    "backup": { "name": "manual-20261231-120500.yaml", "kind": "manual" },
+    "backups": []
+  }
+}
+```
+
+### 从备份恢复
+
+```http
+POST /settings/backups/<name>/restore/
+```
+
+服务严格校验文件名格式
+`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.yaml$`，拒绝包含 `..`、路径分隔符以及符号链接的
+路径，并确认解析结果仍位于 `backups/` 目录内。恢复内容会经过完整配置校验；通过后先创建
+`auto-restore-*.yaml`，再原子替换当前配置并应用 A 类字段。脱敏导出中的
+`<REDACTED>` 占位值不会被当作有效凭据恢复。
+
+响应与 `PUT /settings/config/` 的 `data` 字段一致，并额外包含：
+
+```json
+{ "restored_from": "manual-20261231-120500.yaml" }
+```
+
+### 删除备份
+
+```http
+DELETE /settings/backups/<name>/
+```
+
+只允许删除 `backups/` 中符合上述文件名规则、且解析路径仍位于备份目录内的普通 YAML 文件。
+
+```json
+{
+  "status": "success",
+  "message": "备份删除成功",
+  "data": {
+    "deleted": "manual-20261231-120500.yaml",
+    "backups": []
+  }
+}
+```
+
+### 导出脱敏 YAML
+
+```http
+GET /settings/export/
+```
+
+返回 `application/x-yaml` 附件，8 个敏感字段统一写为 `"<REDACTED>"`。响应头包含：
+
+```text
+Cache-Control: no-store
+Content-Disposition: attachment; filename="pps-config-redacted-YYYYMMDD-HHMMSS.yaml"
+```
+
+### 校验密码后导出完整 YAML
+
+```http
+POST /settings/export/full/
+Content-Type: application/json
+```
+
+```json
+{ "password": "当前管理员密码" }
+```
+
+服务使用当前登录管理员账号的密码哈希校验 `password`，密码或明文 YAML 不会写入日志。
+校验通过返回完整明文 YAML 附件：
+
+```text
+Cache-Control: no-store
+Content-Disposition: attachment; filename="pps-config-full-YYYYMMDD-HHMMSS.yaml"
+```
+
+密码为空、类型错误或校验失败时返回 HTTP `403`，且不包含额外数据：
+
+```json
+{
+  "status": "error",
+  "message": "管理员密码校验失败"
+}
+```
+
+### 设置接口错误码
+
+| HTTP 状态码 | 场景 |
+| --- | --- |
+| `400` | JSON 结构错误、字段校验失败、未知字段、禁止清除必填凭据、备份文件名非法 |
+| `403` | 跨源写请求、完整明文导出的管理员密码校验失败 |
+| `404` | 备份不存在、设置页面 `section` 无效 |
+| `500` | 配置文件 / 备份目录不可读写或热应用失败 |
 
 ## 已移除或合并的旧接口
 

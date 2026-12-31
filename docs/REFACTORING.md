@@ -15,7 +15,7 @@
 - 前端第三方运行库清零，页面只加载项目自己的 CSS 与 JavaScript。
 - 静态资源文件内容总量从约 **4.49 MB** 降到约 **71 KB**（不含模板和图片）。
 - 直接依赖从 22 项精简到 15 项：移除 10 个库，新增 `PyYAML`、`redis` 两个替代实现并显式固定 `kombu`，同时停止运行无实际任务的 Celery Beat 与 Flower 进程。
-- 监控、文件浏览、日志三个主页面全部重写为统一视觉和交互。
+- 监控、文件浏览、日志与系统设置四个主页面统一为同一视觉和交互体系。
 - 所有重复接口已合并或删除，接口行为记录在 [API.md](API.md)。
 - 后端通过 Python 编译检查、JavaScript 语法检查和 Flask 测试客户端冒烟测试。
 
@@ -49,7 +49,7 @@
    - 主菜单、目录面包屑、子目录链接和刷新按钮通过原生 PJAX 局部替换 `.main-panel`，侧边栏、凹槽、Toast 和 SVG Sprite 保持常驻；
    - 点击新导航项时，先在同一 DOM 内更新激活态，再通过 `transform` / `height` 过渡把凹槽滑到新选项，随后异步加载目标页面；
    - 使用 `AbortController` 丢弃过期的并发响应，并以 `response.url` 写入 `history.pushState`，同时支持 `popstate` 前进 / 后退和登录过期整页兜底；
-   - 三个工作台页面统一使用 `/?page=monitor`、`/?page=files`、`/?page=logs`；目录页通过 `path` 查询参数区分层级。PJAX 的同页判断、历史记录、侧边栏高亮与 `popstate` 均同时比较 `pathname` 和 `search`，因此同一 `/` 路径下的不同 `page` / `path` 仍能正确局部切换并重置分页；
+   - 四个工作台页面统一使用 `/?page=monitor`、`/?page=files`、`/?page=logs`、`/?page=settings`；目录页通过 `path` 查询参数区分层级，设置页通过 `section` 区分分组。PJAX 的同页判断、历史记录、侧边栏高亮与 `popstate` 均同时比较 `pathname` 和 `search`，因此同一 `/` 路径下的不同 `page` / `path` / `section` 仍能正确局部切换并重置分页；
    - 页面脚本通过 `App.registerPage(name, { mount, unmount })` 管理轮询、请求、监听器和弹窗生命周期；
    - 支持 `prefers-reduced-motion`，减少动效偏好用户会关闭过渡动画；
    - 窗口尺寸变化时重新测量，窄屏下退化为普通白色胶囊选中态。
@@ -80,6 +80,15 @@
   未读提示、按当前来源清空、异常堆栈展开、复制和文本 / JSONL 下载。
 - 所有日志字段均通过 `textContent` 写入，不再由后端拼接 HTML 字符串，避免日志内容被当作
   HTML 解析。
+
+#### 系统设置
+
+- 侧边栏新增「系统设置」树状折叠子菜单，展开后提供基础与安全、调度与 Webhook、存储与数据库、
+  媒体服务、备份与恢复五个入口；服务端首屏和 PJAX 切换都会同步展开态与当前子项高亮。
+- 设置页覆盖 64 个受管字段，敏感凭据输入框永不渲染已有值；桌面端使用卡片内滚动与固定操作栏，
+  窄屏改用横向分组标签并隐藏侧栏树。
+- 保存支持字段级错误、未保存状态、热生效 / 待重启提示、恢复默认差异预览、版本备份和带管理员
+  密码校验的明文导出。
 
 #### 登录页
 
@@ -112,7 +121,7 @@
 | `Flask-Bcrypt` | Werkzeug 密码哈希 | Werkzeug 随 Flask 安装，默认使用 scrypt，减少二进制依赖 |
 | `PlexAPI` | `urllib3` + `ElementTree` | 仅需读取媒体库列表和刷新路径两个 Plex HTTP 接口 |
 | `Requests` | `urllib3` | Emby 与跨设备同步只做简单 JSON 请求 |
-| `ruamel.yaml` | `PyYAML` | 配置只读，不再保留“写回 YAML 并保留注释”的未使用能力 |
+| `ruamel.yaml` | `PyYAML` | 配置写回改为结构化序列化，不保留 YAML 注释；写入前校验并通过原子替换落盘 |
 | `coloredlogs` | 标准库 `logging` | 去掉第三方日志格式化依赖，并修复重复添加 Handler 的问题 |
 | `Flower` | 删除 | Web 端不再提供 Flower 入口；容器内停止额外运行 Flower 进程 |
 | `Celery Beat` 进程 | 删除 | 项目没有 `beat_schedule`，周期任务由 APScheduler 承担 |
@@ -127,6 +136,8 @@
 - `index.py` 负责 `GET /?page=...` 的页面分发与 `/file_notify` Webhook；未知 `page` 返回 `404`，登录页保留 `/auth/login/` 并额外支持 `/?page=login`。
 - `files.py` 提供可复用的目录渲染函数，负责目录浏览与旧 `/files/...` 到查询 URL 的 `302` 兼容重定向；mtime 任务入口迁入 `monitor.py`。
 - `logs.py` 保留增量读取和下载接口，旧 `/logs/` 页面入口重定向到 `/?page=logs`。
+- `settings.py` 提供系统设置页面与配置、恢复默认、备份、导出 API；`/settings/` 以 `302`
+  兼容跳转到 `/?page=settings&section=general`。
 - 删除 `/task_status/<task_id>`、`/index/`、重复的 `/logs/` 渲染视图、`/monitor/` 页面入口和 `/monitor/scan_folder_unconditionally/`；旧 `/logs/` 仅保留到 `/?page=logs` 的 `302` 兼容入口。
 - 立即扫描统一为 `POST /monitor/scan/`，通过 `force` 区分“提前触发定时任务”和“直接扫描任意路径”。
 
@@ -210,6 +221,21 @@
   增量追踪、`before_id` 向前翻页，并提供空间与级别概览、异常堆栈、复制、按来源清空和
   text / jsonl 流式下载。
 
+### 7. 系统设置与配置服务
+
+- `ConfigService` 以默认配置和磁盘 YAML 深度合并出完整快照，保留未知 / 遗留键，并把 8 项
+  敏感凭据分为 C 类：读取与保存响应统一返回空字符串，仅通过 `secrets_status` 报告是否已配置；
+  恢复默认和回滚校验同样保护凭据及管理员用户名。
+- 保存按生效边界分类：媒体服务、日志、默认调度间隔和文件变更处理器等 A 类字段立即热应用；
+  监听地址、凭据、数据库、存储提供者、时区与跨设备同步等 B 类字段记录在
+  `pending_restart_fields`，重启容器后生效。
+- 每次保存、恢复默认或回滚前在配置目录的 `backups/` 中创建 `0600` 自动备份，目录权限为
+  `0700`；配置通过同目录临时文件、`fsync` 与 `os.replace` 原子写入。自动备份只保留最近
+  20 份，手动备份不参与淘汰。
+- 脱敏导出将 8 项凭据替换为 `<REDACTED>`；完整导出要求再次校验当前管理员密码。两类下载均设置
+  `Cache-Control: no-store`，写接口校验同源 `Origin` / `Referer`，并兼容经反向代理终止 HTTPS
+  时的 `X-Forwarded-Proto`。
+
 ## 三、文档重构
 
 - `README.md`：重写为项目入口，覆盖功能、工作流、Docker Compose、配置、Webhook、EmbyStrm、反向代理、项目结构与运维。
@@ -250,24 +276,24 @@
 
 本次重构执行了以下检查：
 
-1. `python -m compileall -q app run.py`：全部 Python 文件通过语法编译。
+1. `python -m compileall -q app run.py tests`：全部 Python 文件通过语法编译。
 2. `node --check app/static/js/*.js`：全部前端脚本通过语法检查。
-3. Flask 测试客户端冒烟流程（使用临时配置、假存储客户端、假 Redis 与假 Celery 任务）：
-   - 未登录访问 `/` 正确跳转登录页；
-   - 登录、工作台、目录浏览、日志页面可渲染；
-   - 监控目录添加、重命名、启停、扫描、mtime 任务、删除均返回预期结果；
-   - Webhook 正常接收并过滤事件；
-   - 已移除接口和旧前端资源返回 `404`（被目录动态路由覆盖的旧 POST 接口返回 `405`）。
-4. 模板和静态资源检查：
+3. `python -m unittest discover -s tests -t . -v`：Python 单元与 Flask 集成测试全量通过；
+   宿主机另外执行设置、日志、PJAX、表格分页四套 Node 运行时测试。
+4. 隔离 Flask 测试客户端冒烟流程（使用临时配置、临时 SQLite 与备份目录）：
+   - 登录后五个设置分组与旧入口跳转、非法分组处理正确；
+   - 配置读取不回显 8 项敏感凭据，保存验证热生效、待重启、未知键保留与备份权限；
+   - 恢复默认、手动备份 / 回滚 / 删除、脱敏导出和密码校验完整导出端到端通过；
+   - 监控、目录浏览、日志与既有接口回归继续通过。
+5. 模板和静态资源检查：
    - 页面不再引用 jQuery、Bootstrap、DataTables、Font Awesome；
    - 所有图标来自内联 SVG Symbol；
    - 静态资源目录只剩项目自己的 CSS / JS。
 
-仓库目前没有既有测试套件，因此没有新增测试文件；上述冒烟脚本仅用于本次验证，未提交到仓库。
+仓库现包含 Python 单元 / Flask 集成测试与 Node 运行时测试，均随本次改动保留。
 
 ## 六、后续建议
 
-- 为 `validation.py`、`folder_monitor.py` 的 mtime 比较和日志增量读取补充单元测试。
 - 为 Webhook 增加可选签名校验和来源 IP 白名单。
 - 将配置加载错误改为带字段路径的启动校验，尽早提示缺失项。
 - 如果目录规模继续增长，可将 `/monitor/list/` 的分页或搜索下推到服务端。

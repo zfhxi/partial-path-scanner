@@ -107,13 +107,21 @@ class SidebarStylesTest(unittest.TestCase):
     def test_all_workspace_pages_share_the_active_sidebar(self):
         sidebar_template = SIDEBAR_TEMPLATE_PATH.read_text(encoding='utf-8')
         self.assertIn('class="nav-notch"', sidebar_template)
-        for active in ('monitor', 'files', 'logs'):
+        for active in ('monitor', 'files', 'logs', 'settings'):
             self.assertIn(f"sidebar_active == '{active}'", sidebar_template)
+        self.assertIn('data-settings-nav-group', sidebar_template)
+        self.assertIn('data-settings-subnav', sidebar_template)
+        for section in ('general', 'scheduler', 'storage', 'media', 'backup'):
+            self.assertIn(
+                f"data-settings-section=\"{section}\"",
+                sidebar_template,
+            )
 
         for relative_path in (
             'app/templates/monitor/index.html',
             'app/templates/files/files.html',
             'app/templates/logs/logs.html',
+            'app/templates/settings/settings.html',
         ):
             template = (REPO_ROOT / relative_path).read_text(encoding='utf-8')
             self.assertIn('include "sidebar.html"', template)

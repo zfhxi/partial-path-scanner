@@ -7,6 +7,7 @@ STYLE_PATH = REPO_ROOT / 'app' / 'static' / 'css' / 'style.css'
 MONITOR_TEMPLATE_PATH = REPO_ROOT / 'app' / 'templates' / 'monitor' / 'index.html'
 FILES_TEMPLATE_PATH = REPO_ROOT / 'app' / 'templates' / 'files' / 'files.html'
 LOGS_TEMPLATE_PATH = REPO_ROOT / 'app' / 'templates' / 'logs' / 'logs.html'
+SETTINGS_TEMPLATE_PATH = REPO_ROOT / 'app' / 'templates' / 'settings' / 'settings.html'
 
 
 def _media_block(css, query):
@@ -30,12 +31,19 @@ class UnifiedPageHeightTest(unittest.TestCase):
         cls.monitor_template = MONITOR_TEMPLATE_PATH.read_text(encoding='utf-8')
         cls.files_template = FILES_TEMPLATE_PATH.read_text(encoding='utf-8')
         cls.logs_template = LOGS_TEMPLATE_PATH.read_text(encoding='utf-8')
+        cls.settings_template = SETTINGS_TEMPLATE_PATH.read_text(encoding='utf-8')
 
-    def test_three_pages_share_the_same_panel_card_structure(self):
+    def test_workspace_pages_share_the_same_panel_card_structure(self):
         self.assertIn('<section class="panel-card table-card">', self.monitor_template)
         self.assertIn('<section class="panel-card table-card">', self.files_template)
         self.assertIn('<section class="panel-card log-card">', self.logs_template)
-        for template in (self.monitor_template, self.files_template, self.logs_template):
+        self.assertIn('<section class="panel-card settings-card"', self.settings_template)
+        for template in (
+            self.monitor_template,
+            self.files_template,
+            self.logs_template,
+            self.settings_template,
+        ):
             self.assertIn('{% extends "base.html" %}', template)
 
     def test_desktop_layout_locks_viewport_and_flexes_content_cards(self):

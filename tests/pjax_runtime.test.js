@@ -340,6 +340,10 @@ async function testRouteGuards() {
     );
     assert.equal(isEligibleLink(makeLink('/?page=logs'), { button: 0 }), true);
     assert.equal(isEligibleLink(makeLink('/?page=monitor'), { button: 0 }), true);
+    assert.equal(
+        isEligibleLink(makeLink('/?page=settings&section=media'), { button: 0 }),
+        true,
+    );
     assert.equal(isEligibleLink(makeLink('/'), { button: 0 }), true);
     assert.equal(isEligibleLink(makeLink('https://example.test/files/'), { button: 0 }), false);
     assert.equal(isEligibleLink(makeLink('/auth/login/'), { button: 0 }), false);
@@ -360,6 +364,10 @@ async function testRouteGuards() {
         true,
     );
     assert.equal(isPjaxPageUrl(new URL('http://localhost/?page=logs')), true);
+    assert.equal(
+        isPjaxPageUrl(new URL('http://localhost/?page=settings&section=backup')),
+        true,
+    );
     assert.equal(isPjaxPageUrl(new URL('http://localhost/')), true);
     assert.equal(isPjaxPageUrl(new URL('http://localhost/auth/login/')), false);
     assert.equal(isPjaxPageUrl(new URL('http://localhost/?page=login')), false);
@@ -376,6 +384,10 @@ async function testRouteGuards() {
     );
     assert.equal(pageNameForUrl(new URL('http://localhost/?page=logs')), 'logs');
     assert.equal(pageNameForUrl(new URL('http://localhost/?page=monitor')), 'monitor');
+    assert.equal(
+        pageNameForUrl(new URL('http://localhost/?page=settings&section=storage')),
+        'settings',
+    );
     assert.equal(pageNameForUrl(new URL('http://localhost/')), 'monitor');
     assert.equal(pageNameForUrl(new URL('http://localhost/?page=login')), null);
     assert.equal(pageNameForUrl(new URL('http://localhost/files/115open/')), 'files');

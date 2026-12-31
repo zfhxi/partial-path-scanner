@@ -13,11 +13,13 @@ PAGE_SCRIPTS = (
     REPO_ROOT / 'app' / 'static' / 'js' / 'monitor.js',
     REPO_ROOT / 'app' / 'static' / 'js' / 'files.js',
     REPO_ROOT / 'app' / 'static' / 'js' / 'logs.js',
+    REPO_ROOT / 'app' / 'static' / 'js' / 'settings.js',
 )
 PAGE_TEMPLATES = (
     REPO_ROOT / 'app' / 'templates' / 'monitor' / 'index.html',
     REPO_ROOT / 'app' / 'templates' / 'files' / 'files.html',
     REPO_ROOT / 'app' / 'templates' / 'logs' / 'logs.html',
+    REPO_ROOT / 'app' / 'templates' / 'settings' / 'settings.html',
 )
 
 
@@ -36,7 +38,7 @@ class PjaxStructureTest(unittest.TestCase):
         self.assertIn('{% include \'icons.html\' %}', self.base_template)
         self.assertNotIn('{% block javascript %}', self.base_template)
 
-        for script_name in ('monitor.js', 'files.js', 'logs.js'):
+        for script_name in ('monitor.js', 'files.js', 'logs.js', 'settings.js'):
             self.assertEqual(
                 self.base_template.count(f"filename='js/{script_name}'"),
                 1,
@@ -55,15 +57,20 @@ class PjaxStructureTest(unittest.TestCase):
         self.assertIn('{% include "message.html" %}', PAGE_TEMPLATES[0].read_text(encoding='utf-8'))
         self.assertIn('{% include "message.html" %}', PAGE_TEMPLATES[1].read_text(encoding='utf-8'))
         self.assertIn('{% include "message.html" %}', PAGE_TEMPLATES[2].read_text(encoding='utf-8'))
+        self.assertIn('{% include "message.html" %}', PAGE_TEMPLATES[3].read_text(encoding='utf-8'))
 
     def test_sidebar_and_download_links_are_explicitly_excluded(self):
         self.assertIn('class="nav-notch"', self.sidebar_template)
         self.assertIn('data-nav="monitor"', self.sidebar_template)
         self.assertIn('data-nav="files"', self.sidebar_template)
         self.assertIn('data-nav="logs"', self.sidebar_template)
+        self.assertIn('data-nav="settings"', self.sidebar_template)
         self.assertIn("url_for('index_bp.index', page='monitor')", self.sidebar_template)
         self.assertIn("url_for('index_bp.index', page='files')", self.sidebar_template)
         self.assertIn("url_for('index_bp.index', page='logs')", self.sidebar_template)
+        self.assertIn("url_for('index_bp.index', page='settings'", self.sidebar_template)
+        self.assertIn('data-settings-nav-group', self.sidebar_template)
+        self.assertIn('data-settings-subnav', self.sidebar_template)
         self.assertIn('href="{{ url_for(\'auth.logout\') }}" data-no-pjax', self.sidebar_template)
         self.assertIn(
             'href="{{ url_for(\'logs.logs_download\') }}" data-no-pjax',
@@ -85,6 +92,8 @@ class PjaxStructureTest(unittest.TestCase):
             'data-no-pjax',
             'isDownloadUrl',
             'searchParams.get(\'page\')',
+            'syncSidebarForUrl',
+            'settingsSubmenu',
         )
         for token in required_tokens:
             self.assertIn(token, self.app_js, token)

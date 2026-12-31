@@ -1,0 +1,1506 @@
+{% extends "base.html" %}
+
+{% set known_sections = ['general', 'scheduler', 'storage', 'media', 'backup'] %}
+{% set selected_section = active_section if active_section is defined else (settings_section if settings_section is defined else (section if section is defined else 'general')) %}
+{% set current_section = selected_section if selected_section in known_sections else 'general' %}
+{% set section_titles = {
+    'general': '基础与安全',
+    'scheduler': '调度与 Webhook',
+    'storage': '存储与数据库',
+    'media': '媒体服务',
+    'backup': '备份与恢复'
+} %}
+
+{% block title %}系统设置{% endblock %}
+{% block page_id %}settings{% endblock %}
+
+{% block sidebar %}
+{% with sidebar_active='settings', settings_section=current_section %}
+{% include "sidebar.html" %}
+{% endwith %}
+{% endblock %}
+
+{% block content %}
+<header class="page-header page-header--compact settings-page-header">
+    <div class="settings-page-heading">
+        <p class="eyebrow">System Settings</p>
+        <div class="settings-page-heading__line">
+            <h1 class="page-title" data-settings-title>{{ section_titles[current_section] }}</h1>
+            <span class="badge {% if current_section == 'media' %}badge--success{% elif current_section == 'backup' %}badge--info{% else %}badge--warning{% endif %}"
+                data-settings-effect-badge>
+                {% if current_section == 'media' %}
+                保存即热生效
+                {% elif current_section == 'backup' %}
+                版本化备份
+                {% else %}
+                含重启生效项
+                {% endif %}
+            </span>
+        </div>
+        <p class="page-subtitle">集中管理服务行为、连接凭据与配置版本；敏感字段默认不回显。</p>
+    </div>
+
+    <div class="page-actions settings-page-actions">
+        {% if current_section == 'backup' %}
+        <button type="button" class="btn btn-secondary" data-settings-action="create-backup">
+            <svg class="icon"><use href="#icon-plus"></use></svg>
+            立即创建备份
+        </button>
+        <a class="btn btn-secondary" href="/settings/export/" data-no-pjax download>
+            <svg class="icon"><use href="#icon-download"></use></svg>
+            脱敏导出
+        </a>
+        <button type="button" class="btn btn-primary" data-settings-action="full-export">
+            <svg class="icon"><use href="#icon-shield"></use></svg>
+            明文导出
+        </button>
+        {% else %}
+        <button type="button" class="btn btn-secondary" data-settings-action="reset-default">
+            <svg class="icon"><use href="#icon-refresh"></use></svg>
+            恢复默认
+        </button>
+        <button type="button" class="btn btn-primary" data-settings-action="save">
+            <svg class="icon"><use href="#icon-check"></use></svg>
+            保存设置
+        </button>
+        {% endif %}
+    </div>
+</header>
+
+{% include "message.html" %}
+
+<a class="settings-restart-banner" href="{{ url_for('index_bp.index', page='settings', section='backup') }}"
+    data-pending-banner hidden>
+    <span class="settings-restart-banner__icon" aria-hidden="true">
+        <svg class="icon"><use href="#icon-alert"></use></svg>
+    </span>
+    <span class="settings-restart-banner__copy">
+        <strong>有 <span data-pending-count>0</span> 项配置待重启容器生效</strong>
+        <small>点击查看待重启字段、备份与当前环境信息</small>
+    </span>
+    <svg class="icon settings-restart-banner__arrow" aria-hidden="true"><use href="#icon-arrow-right"></use></svg>
+</a>
+
+<nav class="settings-tabs" data-settings-tabs aria-label="系统设置子菜单">
+    <a class="settings-tab {{ 'is-active' if current_section == 'general' else '' }}"
+        data-settings-section="general" href="{{ url_for('index_bp.index', page='settings', section='general') }}">
+        基础与安全
+    </a>
+    <a class="settings-tab {{ 'is-active' if current_section == 'scheduler' else '' }}"
+        data-settings-section="scheduler" href="{{ url_for('index_bp.index', page='settings', section='scheduler') }}">
+        调度与 Webhook
+    </a>
+    <a class="settings-tab {{ 'is-active' if current_section == 'storage' else '' }}"
+        data-settings-section="storage" href="{{ url_for('index_bp.index', page='settings', section='storage') }}">
+        存储与数据库
+    </a>
+    <a class="settings-tab {{ 'is-active' if current_section == 'media' else '' }}"
+        data-settings-section="media" href="{{ url_for('index_bp.index', page='settings', section='media') }}">
+        媒体服务
+    </a>
+    <a class="settings-tab {{ 'is-active' if current_section == 'backup' else '' }}"
+        data-settings-section="backup" href="{{ url_for('index_bp.index', page='settings', section='backup') }}">
+        备份与恢复
+    </a>
+</nav>
+
+<section class="panel-card settings-card" data-settings-root data-current-section="{{ current_section }}">
+    <div class="settings-loading" data-settings-loading role="status">
+        <span class="spinner"></span>
+        <span>正在读取配置与运行状态…</span>
+    </div>
+
+    <div class="settings-load-error" data-settings-load-error hidden>
+        <span class="settings-load-error__icon">
+            <svg class="icon"><use href="#icon-alert"></use></svg>
+        </span>
+        <div>
+            <strong>配置加载失败</strong>
+            <p data-settings-load-error-text>请检查服务状态后重试。</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn--sm" data-settings-action="retry">重新加载</button>
+    </div>
+
+    <div class="settings-card__scroll" data-settings-scroll hidden>
+        <form class="settings-form" id="settings-form" data-settings-form novalidate
+            {% if current_section == 'backup' %}hidden{% endif %}>
+            <div class="form-error settings-form-error" data-settings-form-error role="alert" hidden></div>
+
+            <div class="settings-panel" data-settings-panel="general"
+                {% if current_section != 'general' %}hidden{% endif %}>
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-server"></use></svg>
+                        </span>
+                        <div>
+                            <h2>Web 服务</h2>
+                            <p>监听地址和端口修改后，需要重启容器才能生效。</p>
+                        </div>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field" data-field="flask.host">
+                            <span class="form-label-row">
+                                <span class="form-label">监听地址</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-server"></use></svg>
+                                <input type="text" data-setting="flask.host" autocomplete="off"
+                                    placeholder="0.0.0.0" required>
+                            </span>
+                            <small>Web 服务监听网卡地址，通常保持 0.0.0.0。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+
+                        <label class="form-field" data-field="flask.port">
+                            <span class="form-label-row">
+                                <span class="form-label">监听端口</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-activity"></use></svg>
+                                <input type="number" data-setting="flask.port" min="1" max="65535" step="1"
+                                    required>
+                            </span>
+                            <small>范围 1–65535；修改容器映射端口时需同步调整。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                    </div>
+                </article>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon settings-section-card__icon--shield" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-shield"></use></svg>
+                        </span>
+                        <div>
+                            <h2>管理员与会话安全</h2>
+                            <p>凭据不会回显；留空表示保持当前已保存的值。</p>
+                        </div>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field" data-field="flask.username">
+                            <span class="form-label">管理员用户名</span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-shield"></use></svg>
+                                <input type="text" data-setting="flask.username" autocomplete="username" required>
+                            </span>
+                            <small>下次登录时使用该用户名；恢复默认时受保护而不会重置。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+
+                        <div class="form-field" data-field="flask.password">
+                            <span class="form-label-row">
+                                <span class="form-label">管理员密码</span>
+                                <span class="badge badge--muted" data-secret-status="flask.password">已配置，留空保持不变</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-shield"></use></svg>
+                                <input type="password" data-setting="flask.password" data-secret
+                                    aria-label="管理员密码"
+                                    autocomplete="new-password" placeholder="留空保持不变">
+                            </span>
+                            <small>输入新密码即可更新；页面不会回显任何已保存密码。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+
+                        <label class="form-field form-field--full" data-field="flask.secret_key">
+                            <span class="form-label-row">
+                                <span class="form-label">会话签名密钥</span>
+                                <span class="badge badge--muted" data-secret-status="flask.secret_key">已配置，留空保持不变</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-shield"></use></svg>
+                                <input type="password" data-setting="flask.secret_key" data-secret
+                                    data-secret-nonclearable autocomplete="new-password"
+                                    placeholder="留空保持不变">
+                            </span>
+                            <small>不可清空。修改后现有登录会话将失效，需要重新登录。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                    </div>
+                </article>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon settings-section-card__icon--logs" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-logs"></use></svg>
+                        </span>
+                        <div>
+                            <h2>日志系统</h2>
+                            <p>SQLite WAL 环形日志库的保留策略；保存后由 Web 日志器热生效。</p>
+                        </div>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field" data-field="logging.level">
+                            <span class="form-label-row">
+                                <span class="form-label">日志级别</span>
+                                <span class="setting-effect setting-effect--hot">Web 热生效</span>
+                                <span class="badge badge--warning" data-env-lock hidden>环境变量锁定</span>
+                            </span>
+                            <span class="select-shell">
+                                <select data-setting="logging.level">
+                                    <option value="DEBUG">DEBUG</option>
+                                    <option value="INFO">INFO</option>
+                                    <option value="WARNING">WARNING</option>
+                                    <option value="ERROR">ERROR</option>
+                                    <option value="CRITICAL">CRITICAL</option>
+                                </select>
+                            </span>
+                            <small>同名环境变量 LOG_LEVEL 存在时由环境变量决定。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+
+                        <label class="form-field" data-field="logging.retention_days">
+                            <span class="form-label-row">
+                                <span class="form-label">日志保留天数</span>
+                                <span class="setting-effect setting-effect--hot">Web 热生效</span>
+                                <span class="badge badge--warning" data-env-lock hidden>环境变量锁定</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-clock"></use></svg>
+                                <input type="number" data-setting="logging.retention_days" min="1" step="1"
+                                    required>
+                            </span>
+                            <small>最少保留 1 天。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+
+                        <label class="form-field" data-field="logging.max_entries">
+                            <span class="form-label-row">
+                                <span class="form-label">最大日志条数</span>
+                                <span class="setting-effect setting-effect--hot">Web 热生效</span>
+                                <span class="badge badge--warning" data-env-lock hidden>环境变量锁定</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-layers"></use></svg>
+                                <input type="number" data-setting="logging.max_entries" min="100" step="1"
+                                    required>
+                            </span>
+                            <small>环形日志库最多保留的日志条数，最小 100。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+
+                        <label class="form-field" data-field="logging.max_db_mb">
+                            <span class="form-label-row">
+                                <span class="form-label">日志库容量上限</span>
+                                <span class="setting-effect setting-effect--hot">Web 热生效</span>
+                                <span class="badge badge--warning" data-env-lock hidden>环境变量锁定</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-database"></use></svg>
+                                <input type="number" data-setting="logging.max_db_mb" min="1" step="1" required>
+                                <span class="input-suffix">MiB</span>
+                            </span>
+                            <small>SQLite 主库与 WAL 的磁盘软上限，最小 1 MiB。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                    </div>
+                </article>
+            </div>
+
+            <div class="settings-panel" data-settings-panel="scheduler"
+                {% if current_section != 'scheduler' %}hidden{% endif %}>
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-clock"></use></svg>
+                        </span>
+                        <div>
+                            <h2>定时调度</h2>
+                            <p>控制 APScheduler 的时区与新增目录的默认遍历间隔。</p>
+                        </div>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field" data-field="flask.scheduler.timezone">
+                            <span class="form-label-row">
+                                <span class="form-label">调度时区</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-clock"></use></svg>
+                                <input type="text" data-setting="flask.scheduler.timezone"
+                                    placeholder="Asia/Shanghai" required>
+                            </span>
+                            <small>使用 IANA 时区名，如 Asia/Shanghai。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+
+                        <label class="form-field" data-field="flask.scheduler.default_interval">
+                            <span class="form-label-row">
+                                <span class="form-label">默认遍历间隔</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-activity"></use></svg>
+                                <input type="text" data-setting="flask.scheduler.default_interval"
+                                    placeholder="1d" required>
+                            </span>
+                            <small>支持 m / h / d，例如 30m、12h、1d。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                    </div>
+                </article>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon settings-section-card__icon--logs" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-activity"></use></svg>
+                        </span>
+                        <div>
+                            <h2>Webhook 过滤</h2>
+                            <p>决定文件变更通知是否进入扫描队列；所有字段均可热生效。</p>
+                        </div>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field" data-field="flask.filechangehandler.timer_interval">
+                            <span class="form-label-row">
+                                <span class="form-label">批处理间隔（秒）</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-clock"></use></svg>
+                                <input type="number" data-setting="flask.filechangehandler.timer_interval"
+                                    min="1" step="1" required>
+                            </span>
+                            <small>聚合文件变更请求的定时执行周期。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+
+                        <div class="form-field form-field--full settings-token-editor" data-token-editor
+                            data-token-mode="extension"
+                            data-setting="flask.filechangehandler.allowed_exts">
+                            <span class="form-label-row">
+                                <span class="form-label">允许的扩展名</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <div class="settings-token-editor__box" data-token-list></div>
+                            <div class="settings-token-editor__row">
+                                <input type="text" data-token-input
+                                    placeholder="输入扩展名后回车，或粘贴逗号/换行分隔列表"
+                                    autocomplete="off" aria-label="添加允许的扩展名">
+                                <button type="button" class="btn btn-secondary btn--sm" data-token-add>添加</button>
+                            </div>
+                            <small>每个扩展名保存为小写并自动补全前导点，例如 .mkv。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+
+                        <div class="form-field form-field--full settings-token-editor" data-token-editor
+                            data-token-mode="text"
+                            data-setting="flask.filechangehandler.allowed_path_keywords">
+                            <span class="form-label-row">
+                                <span class="form-label">允许的路径关键词</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <div class="settings-token-editor__box" data-token-list></div>
+                            <div class="settings-token-editor__row">
+                                <input type="text" data-token-input
+                                    placeholder="输入路径关键词后回车，支持逗号/换行批量添加"
+                                    autocomplete="off" aria-label="添加允许的路径关键词">
+                                <button type="button" class="btn btn-secondary btn--sm" data-token-add>添加</button>
+                            </div>
+                            <small>仅当通知路径包含任一关键词时才进入扫描流程。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+                    </div>
+                </article>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon settings-section-card__icon--mint" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-refresh"></use></svg>
+                        </span>
+                        <div>
+                            <h2>跨设备同步</h2>
+                            <p>将当前设备收到的文件变更请求异步转发到另一台设备。</p>
+                        </div>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field form-field--switch" data-field="flask.filechangehandler.sync_other_device_enabled">
+                            <span>
+                                <span class="form-label">启用跨设备同步</span>
+                                <small>关闭后保留目标地址但不再转发。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="flask.filechangehandler.sync_other_device_enabled">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+
+                        <label class="form-field form-field--full" data-field="flask.filechangehandler.sync_other_device_url">
+                            <span class="form-label-row">
+                                <span class="form-label">目标 Webhook 地址</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-arrow-right"></use></svg>
+                                <input type="url" data-setting="flask.filechangehandler.sync_other_device_url"
+                                    placeholder="http://another-device:port/file_notify">
+                            </span>
+                            <small>目标设备的 /file_notify 地址。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                    </div>
+                </article>
+            </div>
+
+            <div class="settings-panel" data-settings-panel="storage"
+                {% if current_section != 'storage' %}hidden{% endif %}>
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-folder"></use></svg>
+                        </span>
+                        <div>
+                            <h2>网盘存储</h2>
+                            <p>选择 CloudDrive2 或 OpenList 作为目录树与文件操作提供者。</p>
+                        </div>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field form-field--full" data-field="storage_providers.provider">
+                            <span class="form-label-row">
+                                <span class="form-label">存储提供者</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="select-shell">
+                                <select data-setting="storage_providers.provider"
+                                    data-provider-select>
+                                    <option value="clouddrive2">CloudDrive2</option>
+                                    <option value="openlist">OpenList</option>
+                                </select>
+                            </span>
+                            <small>切换提供者后仅启用对应连接配置。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                    </div>
+
+                    <div class="settings-provider-panel" data-provider-panel="clouddrive2">
+                        <div class="settings-provider-panel__title">
+                            <strong>CloudDrive2 连接</strong>
+                            <span class="badge badge--muted">当前提供者配置</span>
+                        </div>
+                        <div class="form-grid settings-form-grid">
+                            <label class="form-field" data-field="storage_providers.clouddrive2.host">
+                                <span class="form-label">服务地址</span>
+                                <span class="input-shell">
+                                    <svg class="icon"><use href="#icon-server"></use></svg>
+                                    <input type="url" data-setting="storage_providers.clouddrive2.host"
+                                        placeholder="http://clouddrive2:19798" required>
+                                </span>
+                                <small>CloudDrive2 gRPC 网关地址。</small>
+                                <span class="field-error" data-field-error hidden></span>
+                            </label>
+                            <label class="form-field" data-field="storage_providers.clouddrive2.username">
+                                <span class="form-label">用户名</span>
+                                <span class="input-shell">
+                                    <svg class="icon"><use href="#icon-shield"></use></svg>
+                                    <input type="text" data-setting="storage_providers.clouddrive2.username"
+                                        autocomplete="off">
+                                </span>
+                                <small>CloudDrive2 登录用户名。</small>
+                                <span class="field-error" data-field-error hidden></span>
+                            </label>
+                            <div class="form-field" data-field="storage_providers.clouddrive2.password">
+                                <span class="form-label-row">
+                                    <span class="form-label">密码</span>
+                                    <span class="badge badge--muted"
+                                        data-secret-status="storage_providers.clouddrive2.password">已配置，留空保持不变</span>
+                                </span>
+                                <span class="input-shell">
+                                    <svg class="icon"><use href="#icon-shield"></use></svg>
+                                    <input type="password" data-setting="storage_providers.clouddrive2.password"
+                                        data-secret aria-label="CloudDrive2 密码" autocomplete="new-password"
+                                        placeholder="留空保持不变">
+                                </span>
+                                <label class="secret-clear">
+                                    <input type="checkbox"
+                                        data-clear-secret="storage_providers.clouddrive2.password">
+                                    <span>显式清除已保存密码</span>
+                                </label>
+                                <span class="field-error" data-field-error hidden></span>
+                            </div>
+                            <label class="form-field" data-field="storage_providers.clouddrive2.timeout">
+                                <span class="form-label-row">
+                                    <span class="form-label">请求超时（秒）</span>
+                                    <span class="setting-effect setting-effect--restart">需重启</span>
+                                </span>
+                                <span class="input-shell">
+                                    <svg class="icon"><use href="#icon-clock"></use></svg>
+                                    <input type="number" data-setting="storage_providers.clouddrive2.timeout"
+                                        min="0.1" step="0.1" required>
+                                </span>
+                                <small>单次 gRPC 请求等待上限。</small>
+                                <span class="field-error" data-field-error hidden></span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="settings-provider-panel" data-provider-panel="openlist" hidden>
+                        <div class="settings-provider-panel__title">
+                            <strong>OpenList 连接</strong>
+                            <span class="badge badge--info">超时仅保存</span>
+                        </div>
+                        <div class="form-grid settings-form-grid">
+                            <label class="form-field" data-field="storage_providers.openlist.host">
+                                <span class="form-label">服务地址</span>
+                                <span class="input-shell">
+                                    <svg class="icon"><use href="#icon-server"></use></svg>
+                                    <input type="url" data-setting="storage_providers.openlist.host"
+                                        placeholder="http://openlist:5244" required>
+                                </span>
+                                <small>OpenList 服务地址。</small>
+                                <span class="field-error" data-field-error hidden></span>
+                            </label>
+                            <label class="form-field" data-field="storage_providers.openlist.username">
+                                <span class="form-label">用户名</span>
+                                <span class="input-shell">
+                                    <svg class="icon"><use href="#icon-shield"></use></svg>
+                                    <input type="text" data-setting="storage_providers.openlist.username"
+                                        autocomplete="off">
+                                </span>
+                                <small>OpenList 登录用户名。</small>
+                                <span class="field-error" data-field-error hidden></span>
+                            </label>
+                            <div class="form-field" data-field="storage_providers.openlist.password">
+                                <span class="form-label-row">
+                                    <span class="form-label">密码</span>
+                                    <span class="badge badge--muted"
+                                        data-secret-status="storage_providers.openlist.password">已配置，留空保持不变</span>
+                                </span>
+                                <span class="input-shell">
+                                    <svg class="icon"><use href="#icon-shield"></use></svg>
+                                    <input type="password" data-setting="storage_providers.openlist.password"
+                                        data-secret aria-label="OpenList 密码" autocomplete="new-password"
+                                        placeholder="留空保持不变">
+                                </span>
+                                <label class="secret-clear">
+                                    <input type="checkbox"
+                                        data-clear-secret="storage_providers.openlist.password">
+                                    <span>显式清除已保存密码</span>
+                                </label>
+                                <span class="field-error" data-field-error hidden></span>
+                            </div>
+                            <label class="form-field" data-field="storage_providers.openlist.timeout">
+                                <span class="form-label-row">
+                                    <span class="form-label">请求超时（秒）</span>
+                                    <span class="setting-effect setting-effect--restart">需重启</span>
+                                </span>
+                                <span class="input-shell">
+                                    <svg class="icon"><use href="#icon-clock"></use></svg>
+                                    <input type="number" data-setting="storage_providers.openlist.timeout"
+                                        min="0.1" step="0.1">
+                                </span>
+                                <small>OpenList 超时目前仅写入配置，不会注入底层客户端。</small>
+                                <span class="field-error" data-field-error hidden></span>
+                            </label>
+                        </div>
+                    </div>
+                </article>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon settings-section-card__icon--sand" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-activity"></use></svg>
+                        </span>
+                        <div>
+                            <h2>Redis 与 Celery</h2>
+                            <p>连接缓存、任务队列与 Celery worker 并发策略。</p>
+                        </div>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field" data-field="databases.redis.host">
+                            <span class="form-label-row">
+                                <span class="form-label">Redis 地址</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-server"></use></svg>
+                                <input type="text" data-setting="databases.redis.host" placeholder="127.0.0.1"
+                                    required>
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <label class="form-field" data-field="databases.redis.port">
+                            <span class="form-label-row">
+                                <span class="form-label">端口</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-activity"></use></svg>
+                                <input type="number" data-setting="databases.redis.port" min="1" max="65535"
+                                    step="1" required>
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <label class="form-field" data-field="databases.redis.username">
+                            <span class="form-label">用户名</span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-shield"></use></svg>
+                                <input type="text" data-setting="databases.redis.username"
+                                    autocomplete="off">
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <div class="form-field" data-field="databases.redis.password">
+                            <span class="form-label-row">
+                                <span class="form-label">Redis 密码</span>
+                                <span class="badge badge--muted"
+                                    data-secret-status="databases.redis.password">已配置，留空保持不变</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-shield"></use></svg>
+                                <input type="password" data-setting="databases.redis.password" data-secret
+                                    aria-label="Redis 密码" autocomplete="new-password" placeholder="留空保持不变">
+                            </span>
+                            <label class="secret-clear">
+                                <input type="checkbox" data-clear-secret="databases.redis.password">
+                                <span>显式清除已保存密码</span>
+                            </label>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+                        <label class="form-field" data-field="databases.redis.db">
+                            <span class="form-label-row">
+                                <span class="form-label">Redis DB</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-database"></use></svg>
+                                <input type="number" data-setting="databases.redis.db" min="0" step="1"
+                                    required>
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <label class="form-field" data-field="databases.redis.socket_timeout">
+                            <span class="form-label-row">
+                                <span class="form-label">连接超时（秒）</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-clock"></use></svg>
+                                <input type="number" data-setting="databases.redis.socket_timeout" min="1"
+                                    step="1" required>
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <label class="form-field form-field--switch" data-field="databases.redis.pool_enabled">
+                            <span>
+                                <span class="form-label">启用 Redis 连接池</span>
+                                <small>关闭后每次操作新建连接。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox" data-setting="databases.redis.pool_enabled">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <label class="form-field" data-field="databases.redis.celery_broker_db">
+                            <span class="form-label-row">
+                                <span class="form-label">Celery Broker DB</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-layers"></use></svg>
+                                <input type="number" data-setting="databases.redis.celery_broker_db" min="0"
+                                    step="1" required>
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <label class="form-field" data-field="databases.redis.celery_result_db">
+                            <span class="form-label-row">
+                                <span class="form-label">Celery Result DB</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-layers"></use></svg>
+                                <input type="number" data-setting="databases.redis.celery_result_db" min="0"
+                                    step="1" required>
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <label class="form-field" data-field="databases.redis.celery_worker_concurrency">
+                            <span class="form-label-row">
+                                <span class="form-label">Celery Worker 并发数</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-activity"></use></svg>
+                                <input type="number"
+                                    data-setting="databases.redis.celery_worker_concurrency" min="0"
+                                    step="1" required>
+                            </span>
+                            <small>0 表示使用系统默认策略。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                    </div>
+                </article>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon settings-section-card__icon--logs" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-database"></use></svg>
+                        </span>
+                        <div>
+                            <h2>SQLite 数据库</h2>
+                            <p>应用主数据库文件与连接池参数。</p>
+                        </div>
+                    </header>
+                    <div class="settings-warning-callout settings-warning-callout--danger">
+                        <svg class="icon"><use href="#icon-alert"></use></svg>
+                        <div>
+                            <strong>高风险修改</strong>
+                            <span>修改 path 后应用会连接新的数据库文件；请先创建备份并确认文件位于配置目录。</span>
+                        </div>
+                    </div>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field" data-field="databases.sqlite.path">
+                            <span class="form-label-row">
+                                <span class="form-label">SQLite 文件路径</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-database"></use></svg>
+                                <input type="text" data-setting="databases.sqlite.path"
+                                    placeholder="app.sqlite" required>
+                            </span>
+                            <small>相对于 /config 目录，或使用可写绝对路径。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <label class="form-field" data-field="databases.sqlite.pool_timeout">
+                            <span class="form-label-row">
+                                <span class="form-label">连接池超时（秒）</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-clock"></use></svg>
+                                <input type="number" data-setting="databases.sqlite.pool_timeout" min="1"
+                                    step="1" required>
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <label class="form-field" data-field="databases.sqlite.pool_size">
+                            <span class="form-label-row">
+                                <span class="form-label">连接池大小</span>
+                                <span class="setting-effect setting-effect--restart">需重启</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-layers"></use></svg>
+                                <input type="number" data-setting="databases.sqlite.pool_size" min="1"
+                                    step="1" required>
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                    </div>
+                </article>
+            </div>
+
+            <div class="settings-panel" data-settings-panel="media"
+                {% if current_section != 'media' %}hidden{% endif %}>
+                <div class="settings-warning-callout settings-warning-callout--warning" data-emby-conflict hidden>
+                    <svg class="icon"><use href="#icon-alert"></use></svg>
+                    <div>
+                        <strong>Emby 与 EmbyStrm 同时启用</strong>
+                        <span>两者当前使用相同 host，可能造成重复扫描；建议仅保留一个入口启用。</span>
+                    </div>
+                </div>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-play"></use></svg>
+                        </span>
+                        <div>
+                            <h2>Plex</h2>
+                            <p>Plex 扫描地址、访问令牌与路径映射；保存即热生效。</p>
+                        </div>
+                        <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field form-field--switch" data-field="media_servers.plex.enabled">
+                            <span>
+                                <span class="form-label">启用 Plex 扫描</span>
+                                <small>关闭后忽略 Plex 通知与扫描。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox" data-setting="media_servers.plex.enabled">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <label class="form-field" data-field="media_servers.plex.host">
+                            <span class="form-label">Plex 地址</span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-server"></use></svg>
+                                <input type="url" data-setting="media_servers.plex.host"
+                                    placeholder="http://plex:32400">
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <div class="form-field" data-field="media_servers.plex.token">
+                            <span class="form-label-row">
+                                <span class="form-label">Plex Token</span>
+                                <span class="badge badge--muted"
+                                    data-secret-status="media_servers.plex.token">已配置，留空保持不变</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-shield"></use></svg>
+                                <input type="password" data-setting="media_servers.plex.token" data-secret
+                                    aria-label="Plex Token" autocomplete="new-password" placeholder="留空保持不变">
+                            </span>
+                            <label class="secret-clear">
+                                <input type="checkbox" data-clear-secret="media_servers.plex.token">
+                                <span>显式清除已保存 Token</span>
+                            </label>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+                        <label class="form-field form-field--switch"
+                            data-field="media_servers.plex.isfile_based_scanning">
+                            <span>
+                                <span class="form-label">文件级扫描</span>
+                                <small>开启后提交文件路径，否则扫描目录路径。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.plex.isfile_based_scanning">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <label class="form-field form-field--switch"
+                            data-field="media_servers.plex.path_mapping.enabled">
+                            <span>
+                                <span class="form-label">启用路径映射</span>
+                                <small>将网盘路径转换为 Plex 容器内路径。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.plex.path_mapping.enabled">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <div class="form-field form-field--full settings-rows-editor" data-rows-editor
+                            data-setting="media_servers.plex.path_mapping.rules"
+                            data-row-columns="from,to">
+                            <span class="form-label-row">
+                                <span class="form-label">路径映射规则</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <div class="settings-rows-editor__head">
+                                <span>源路径 from</span>
+                                <span>目标路径 to</span>
+                                <span aria-hidden="true">操作</span>
+                            </div>
+                            <div class="settings-rows" data-rows></div>
+                            <button type="button" class="btn btn-secondary btn--sm settings-rows-editor__add"
+                                data-row-add>
+                                <svg class="icon"><use href="#icon-plus"></use></svg>
+                                添加映射规则
+                            </button>
+                            <small>按最长源路径前缀优先匹配。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+                    </div>
+                </article>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon settings-section-card__icon--mint" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-play"></use></svg>
+                        </span>
+                        <div>
+                            <h2>Emby</h2>
+                            <p>Emby 服务连接、扫描模式与路径映射；保存即热生效。</p>
+                        </div>
+                        <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field form-field--switch" data-field="media_servers.emby.enabled">
+                            <span>
+                                <span class="form-label">启用 Emby 扫描</span>
+                                <small>关闭后忽略 Emby 通知与扫描。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox" data-setting="media_servers.emby.enabled">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <label class="form-field" data-field="media_servers.emby.host">
+                            <span class="form-label">Emby 地址</span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-server"></use></svg>
+                                <input type="url" data-setting="media_servers.emby.host"
+                                    placeholder="https://emby.example.com">
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <div class="form-field" data-field="media_servers.emby.api_key">
+                            <span class="form-label-row">
+                                <span class="form-label">Emby API Key</span>
+                                <span class="badge badge--muted"
+                                    data-secret-status="media_servers.emby.api_key">已配置，留空保持不变</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-shield"></use></svg>
+                                <input type="password" data-setting="media_servers.emby.api_key" data-secret
+                                    aria-label="Emby API Key" autocomplete="new-password" placeholder="留空保持不变">
+                            </span>
+                            <label class="secret-clear">
+                                <input type="checkbox" data-clear-secret="media_servers.emby.api_key">
+                                <span>显式清除已保存 API Key</span>
+                            </label>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+                        <label class="form-field form-field--switch"
+                            data-field="media_servers.emby.isfile_based_scanning">
+                            <span>
+                                <span class="form-label">文件级扫描</span>
+                                <small>开启后提交文件路径，否则扫描目录路径。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.emby.isfile_based_scanning">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <label class="form-field form-field--switch"
+                            data-field="media_servers.emby.path_mapping.enabled">
+                            <span>
+                                <span class="form-label">启用路径映射</span>
+                                <small>将网盘路径转换为 Emby 容器内路径。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.emby.path_mapping.enabled">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <div class="form-field form-field--full settings-rows-editor" data-rows-editor
+                            data-setting="media_servers.emby.path_mapping.rules"
+                            data-row-columns="from,to">
+                            <span class="form-label-row">
+                                <span class="form-label">路径映射规则</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <div class="settings-rows-editor__head">
+                                <span>源路径 from</span>
+                                <span>目标路径 to</span>
+                                <span aria-hidden="true">操作</span>
+                            </div>
+                            <div class="settings-rows" data-rows></div>
+                            <button type="button" class="btn btn-secondary btn--sm settings-rows-editor__add"
+                                data-row-add>
+                                <svg class="icon"><use href="#icon-plus"></use></svg>
+                                添加映射规则
+                            </button>
+                            <small>按最长源路径前缀优先匹配。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+                    </div>
+                </article>
+
+                <article class="settings-section-card">
+                    <header class="settings-section-card__head">
+                        <span class="settings-section-card__icon settings-section-card__icon--sand" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-layers"></use></svg>
+                        </span>
+                        <div>
+                            <h2>EmbyStrm</h2>
+                            <p>STRM 生成、根路径映射、扩展名与清理策略；保存即热生效。</p>
+                        </div>
+                        <span class="badge badge--success settings-section-card__badge">保存即热生效</span>
+                    </header>
+                    <div class="form-grid settings-form-grid">
+                        <label class="form-field form-field--switch"
+                            data-field="media_servers.embystrm.enabled">
+                            <span>
+                                <span class="form-label">启用 EmbyStrm 扫描</span>
+                                <small>关闭后停止 STRM 生成与清理。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox" data-setting="media_servers.embystrm.enabled">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <label class="form-field" data-field="media_servers.embystrm.host">
+                            <span class="form-label">Emby 地址</span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-server"></use></svg>
+                                <input type="url" data-setting="media_servers.embystrm.host"
+                                    placeholder="https://emby.example.com">
+                            </span>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+                        <div class="form-field" data-field="media_servers.embystrm.api_key">
+                            <span class="form-label-row">
+                                <span class="form-label">EmbyStrm API Key</span>
+                                <span class="badge badge--muted"
+                                    data-secret-status="media_servers.embystrm.api_key">已配置，留空保持不变</span>
+                            </span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-shield"></use></svg>
+                                <input type="password" data-setting="media_servers.embystrm.api_key" data-secret
+                                    aria-label="EmbyStrm API Key" autocomplete="new-password" placeholder="留空保持不变">
+                            </span>
+                            <label class="secret-clear">
+                                <input type="checkbox" data-clear-secret="media_servers.embystrm.api_key">
+                                <span>显式清除已保存 API Key</span>
+                            </label>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+                        <label class="form-field form-field--switch"
+                            data-field="media_servers.embystrm.isfile_based_scanning">
+                            <span>
+                                <span class="form-label">文件级扫描</span>
+                                <small>开启后提交文件路径，否则扫描目录路径。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.embystrm.isfile_based_scanning">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <label class="form-field form-field--switch"
+                            data-field="media_servers.embystrm.path_mapping.enabled">
+                            <span>
+                                <span class="form-label">启用路径映射</span>
+                                <small>将 STRM 输出路径映射为 Emby 可见路径。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.embystrm.path_mapping.enabled">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                        <div class="form-field form-field--full settings-rows-editor" data-rows-editor
+                            data-setting="media_servers.embystrm.path_mapping.rules"
+                            data-row-columns="from,to">
+                            <span class="form-label-row">
+                                <span class="form-label">STRM 路径映射规则</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <div class="settings-rows-editor__head">
+                                <span>源路径 from</span>
+                                <span>目标路径 to</span>
+                                <span aria-hidden="true">操作</span>
+                            </div>
+                            <div class="settings-rows" data-rows></div>
+                            <button type="button" class="btn btn-secondary btn--sm settings-rows-editor__add"
+                                data-row-add>
+                                <svg class="icon"><use href="#icon-plus"></use></svg>
+                                添加映射规则
+                            </button>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+
+                        <div class="form-field form-field--full settings-rows-editor" data-rows-editor
+                            data-setting="media_servers.embystrm.strm.root_mapping"
+                            data-row-columns="src,dest,mount">
+                            <span class="form-label-row">
+                                <span class="form-label">STRM 根目录映射</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <div class="settings-rows-editor__head settings-rows-editor__head--three">
+                                <span>网盘根路径 src</span>
+                                <span>STRM 存放路径 dest</span>
+                                <span>本地挂载根路径 mount</span>
+                                <span aria-hidden="true">操作</span>
+                            </div>
+                            <div class="settings-rows" data-rows></div>
+                            <button type="button" class="btn btn-secondary btn--sm settings-rows-editor__add"
+                                data-row-add>
+                                <svg class="icon"><use href="#icon-plus"></use></svg>
+                                添加根目录映射
+                            </button>
+                            <small>三列均必填；用于定位网盘文件、STRM 输出和本地挂载的对应根路径。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+
+                        <div class="form-field form-field--full settings-token-editor" data-token-editor
+                            data-token-mode="extension" data-setting="media_servers.embystrm.strm.video_exts">
+                            <span class="form-label-row">
+                                <span class="form-label">视频扩展名</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <div class="settings-token-editor__box" data-token-list></div>
+                            <div class="settings-token-editor__row">
+                                <input type="text" data-token-input
+                                    placeholder="输入视频扩展名后回车，支持批量粘贴"
+                                    autocomplete="off" aria-label="添加视频扩展名">
+                                <button type="button" class="btn btn-secondary btn--sm" data-token-add>添加</button>
+                            </div>
+                            <small>自动规范为带前导点的小写扩展名。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+
+                        <div class="form-field form-field--full settings-token-editor" data-token-editor
+                            data-token-mode="extension"
+                            data-setting="media_servers.embystrm.strm.metadata_exts">
+                            <span class="form-label-row">
+                                <span class="form-label">元数据扩展名</span>
+                                <span class="setting-effect setting-effect--hot">热生效</span>
+                            </span>
+                            <div class="settings-token-editor__box" data-token-list></div>
+                            <div class="settings-token-editor__row">
+                                <input type="text" data-token-input
+                                    placeholder="输入元数据扩展名后回车，支持批量粘贴"
+                                    autocomplete="off" aria-label="添加元数据扩展名">
+                                <button type="button" class="btn btn-secondary btn--sm" data-token-add>添加</button>
+                            </div>
+                            <small>自动规范为带前导点的小写扩展名。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </div>
+
+                        <label class="form-field" data-field="media_servers.embystrm.strm.max_workers">
+                            <span class="form-label">STRM 生成并发数</span>
+                            <span class="input-shell">
+                                <svg class="icon"><use href="#icon-activity"></use></svg>
+                                <input type="number"
+                                    data-setting="media_servers.embystrm.strm.max_workers" min="1"
+                                    step="1" required>
+                            </span>
+                            <small>过高会增加网盘下载与磁盘写入压力。</small>
+                            <span class="field-error" data-field-error hidden></span>
+                        </label>
+
+                        <label class="form-field form-field--switch"
+                            data-field="media_servers.embystrm.strm.enable_copy_metadata">
+                            <span>
+                                <span class="form-label">复制元数据</span>
+                                <small>将网盘元数据文件复制到 STRM 目录，可能降低生成速度。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.embystrm.strm.enable_copy_metadata">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+
+                        <label class="form-field form-field--switch settings-destructive-switch"
+                            data-field="media_servers.embystrm.strm.enable_clean_invalid_strm">
+                            <span>
+                                <span class="form-label-row">
+                                    <span class="form-label">清理无效 STRM</span>
+                                    <span class="badge badge--danger">破坏性清理</span>
+                                </span>
+                                <small>开启后会自动删除指向不存在媒体文件的 .strm。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.embystrm.strm.enable_clean_invalid_strm">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+
+                        <label class="form-field form-field--switch settings-destructive-switch"
+                            data-field="media_servers.embystrm.strm.enable_clean_invalid_folders">
+                            <span>
+                                <span class="form-label-row">
+                                    <span class="form-label">清理无效文件夹</span>
+                                    <span class="badge badge--danger">破坏性清理</span>
+                                </span>
+                                <small>开启后会自动删除清理后变空的目录，请确认路径映射无误。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.embystrm.strm.enable_clean_invalid_folders">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+
+                        <label class="form-field form-field--switch settings-destructive-switch"
+                            data-field="media_servers.embystrm.strm.enable_clean_invalid_metadata">
+                            <span>
+                                <span class="form-label-row">
+                                    <span class="form-label">清理无效元数据</span>
+                                    <span class="badge badge--danger">破坏性清理</span>
+                                </span>
+                                <small>开启后会自动删除失去对应媒体的元数据文件。</small>
+                            </span>
+                            <span class="switch">
+                                <input type="checkbox"
+                                    data-setting="media_servers.embystrm.strm.enable_clean_invalid_metadata">
+                                <span class="switch__track"></span>
+                            </span>
+                        </label>
+                    </div>
+                </article>
+            </div>
+        </form>
+
+        <div class="settings-panel settings-panel--backup" data-settings-panel="backup"
+            {% if current_section != 'backup' %}hidden{% endif %}>
+            <article class="settings-section-card">
+                <header class="settings-section-card__head">
+                    <span class="settings-section-card__icon" aria-hidden="true">
+                        <svg class="icon"><use href="#icon-download"></use></svg>
+                    </span>
+                    <div>
+                        <h2>配置导出</h2>
+                        <p>默认导出会脱敏处理所有密码、Token 与 API Key；完整导出需要再次校验管理员密码。</p>
+                    </div>
+                </header>
+                <div class="settings-export-grid">
+                    <div class="settings-export-option">
+                        <span class="settings-export-option__icon" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-file"></use></svg>
+                        </span>
+                        <div>
+                            <strong>脱敏配置 YAML</strong>
+                            <p>适合用于排障、分享配置结构与版本对比，敏感凭据会替换为掩码。</p>
+                        </div>
+                        <a class="btn btn-secondary" href="/settings/export/"
+                            data-no-pjax download>
+                            <svg class="icon"><use href="#icon-download"></use></svg>
+                            脱敏导出 YAML
+                        </a>
+                    </div>
+                    <div class="settings-export-option settings-export-option--warning">
+                        <span class="settings-export-option__icon" aria-hidden="true">
+                            <svg class="icon"><use href="#icon-shield"></use></svg>
+                        </span>
+                        <div>
+                            <strong>完整明文 YAML</strong>
+                            <p>包含全部登录凭据与 API Key。提交前必须校验管理员密码，关闭对话框后密码立即清空。</p>
+                        </div>
+                        <button type="button" class="btn btn-primary" data-settings-action="full-export">
+                            <svg class="icon"><use href="#icon-download"></use></svg>
+                            校验密码导出完整 YAML
+                        </button>
+                    </div>
+                </div>
+            </article>
+
+            <article class="settings-section-card">
+                <header class="settings-section-card__head">
+                    <span class="settings-section-card__icon settings-section-card__icon--mint" aria-hidden="true">
+                        <svg class="icon"><use href="#icon-layers"></use></svg>
+                    </span>
+                    <div>
+                        <h2>备份管理</h2>
+                        <p>每次保存配置、恢复配置或回滚时会自动创建版本备份。</p>
+                    </div>
+                    <span class="badge badge--muted settings-section-card__badge"
+                        data-backup-meta>自动备份上限 —</span>
+                </header>
+                <div class="settings-backup-create">
+                    <label class="form-field settings-backup-note">
+                        <span class="form-label">备份备注</span>
+                        <span class="input-shell">
+                            <svg class="icon"><use href="#icon-edit"></use></svg>
+                            <input type="text" id="settings-backup-note" data-backup-note
+                                maxlength="200" placeholder="例如：调整 Emby 映射前">
+                        </span>
+                    </label>
+                    <button type="button" class="btn btn-primary" data-settings-action="create-backup">
+                        <svg class="icon"><use href="#icon-plus"></use></svg>
+                        创建手动备份
+                    </button>
+                </div>
+                <div class="settings-backup-table-wrap">
+                    <table class="data-table settings-backup-table">
+                        <thead>
+                            <tr>
+                                <th>文件名</th>
+                                <th>类型</th>
+                                <th>创建时间</th>
+                                <th>大小</th>
+                                <th>备注</th>
+                                <th class="cell-actions">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody data-backup-list>
+                            <tr>
+                                <td colspan="6">
+                                    <div class="table-loading">
+                                        <span class="spinner"></span>
+                                        正在加载备份…
+                                    </div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="settings-backup-dir">
+                    备份目录：<code data-backup-dir>—</code>
+                </p>
+            </article>
+
+            <article class="settings-section-card">
+                <header class="settings-section-card__head">
+                    <span class="settings-section-card__icon settings-section-card__icon--sand" aria-hidden="true">
+                        <svg class="icon"><use href="#icon-refresh"></use></svg>
+                    </span>
+                    <div>
+                        <h2>按模块恢复默认</h2>
+                        <p>先预览将发生变化的字段，确认后再写入配置与创建备份。</p>
+                    </div>
+                </header>
+                <div class="settings-reset-grid">
+                    <button type="button" class="settings-reset-card" data-reset-section="general">
+                        <span>
+                            <strong>基础与安全</strong>
+                            <small>Web、日志与安全项</small>
+                        </span>
+                        <svg class="icon"><use href="#icon-arrow-right"></use></svg>
+                    </button>
+                    <button type="button" class="settings-reset-card" data-reset-section="scheduler">
+                        <span>
+                            <strong>调度与 Webhook</strong>
+                            <small>时区、过滤与同步</small>
+                        </span>
+                        <svg class="icon"><use href="#icon-arrow-right"></use></svg>
+                    </button>
+                    <button type="button" class="settings-reset-card" data-reset-section="storage">
+                        <span>
+                            <strong>存储与数据库</strong>
+                            <small>网盘、Redis 与 SQLite</small>
+                        </span>
+                        <svg class="icon"><use href="#icon-arrow-right"></use></svg>
+                    </button>
+                    <button type="button" class="settings-reset-card" data-reset-section="media">
+                        <span>
+                            <strong>媒体服务</strong>
+                            <small>Plex、Emby 与 EmbyStrm</small>
+                        </span>
+                        <svg class="icon"><use href="#icon-arrow-right"></use></svg>
+                    </button>
+                </div>
+                <p class="settings-protected-note">
+                    <svg class="icon"><use href="#icon-shield"></use></svg>
+                    敏感凭据、Token、API Key 与管理员用户名受保护，不会被恢复默认操作覆盖。
+                </p>
+            </article>
+
+            <article class="settings-section-card">
+                <header class="settings-section-card__head">
+                    <span class="settings-section-card__icon settings-section-card__icon--logs" aria-hidden="true">
+                        <svg class="icon"><use href="#icon-alert"></use></svg>
+                    </span>
+                    <div>
+                        <h2>待重启变更与环境信息</h2>
+                        <p>以下字段已写入配置，但需要重启容器后才会被进程重新加载。</p>
+                    </div>
+                </header>
+                <div class="settings-info-grid">
+                    <div class="settings-info-block">
+                        <h3>待重启字段</h3>
+                        <ul class="settings-info-list" data-pending-fields>
+                            <li class="muted">当前没有待重启变更</li>
+                        </ul>
+                    </div>
+                    <div class="settings-info-block">
+                        <h3>只读环境变量</h3>
+                        <ul class="settings-info-list" data-env-readonly>
+                            <li class="muted">当前没有环境变量覆盖</li>
+                        </ul>
+                    </div>
+                </div>
+                <dl class="settings-runtime-meta">
+                    <div>
+                        <dt>配置文件</dt>
+                        <dd><code data-config-path>—</code></dd>
+                    </div>
+                    <div>
+                        <dt>写入状态</dt>
+                        <dd data-config-writable>—</dd>
+                    </div>
+                    <div>
+                        <dt>当前加载版本</dt>
+                        <dd><code data-loaded-version>—</code></dd>
+                    </div>
+                    <div>
+                        <dt>磁盘最新版本</dt>
+                        <dd><code data-disk-version>—</code></dd>
+                    </div>
+                </dl>
+            </article>
+        </div>
+    </div>
+
+    <div class="settings-save-result" data-settings-save-result role="status" hidden></div>
+
+    <footer class="settings-action-bar" data-settings-footer hidden>
+        <div class="settings-action-bar__state">
+            <span class="settings-action-bar__dot" aria-hidden="true"></span>
+            <span data-dirty-label>当前配置已同步</span>
+        </div>
+        <div class="settings-action-bar__actions">
+            <button type="button" class="btn btn-ghost" data-settings-action="discard" disabled>放弃更改</button>
+            <button type="button" class="btn btn-primary" data-settings-action="save">
+                <svg class="icon"><use href="#icon-check"></use></svg>
+                保存设置
+            </button>
+        </div>
+    </footer>
+</section>
+
+<dialog class="app-dialog app-dialog--confirm" id="settings-password-dialog"
+    aria-labelledby="settings-password-title">
+    <form class="dialog-card dialog-card--compact" id="settings-password-form" novalidate>
+        <div class="dialog-heading">
+            <span class="dialog-icon dialog-icon--danger">
+                <svg class="icon"><use href="#icon-shield"></use></svg>
+            </span>
+            <div>
+                <p class="eyebrow">敏感操作</p>
+                <h2 id="settings-password-title">校验管理员密码</h2>
+            </div>
+            <button type="button" class="icon-button dialog-close" data-dialog-close
+                aria-label="关闭密码校验">
+                <svg class="icon"><use href="#icon-x"></use></svg>
+            </button>
+        </div>
+        <p class="dialog-copy">导出的完整 YAML 将包含明文密码、Token 与 API Key。请输入当前管理员密码以确认导出。</p>
+        <label class="form-field form-field--full">
+            <span class="form-label">管理员密码</span>
+            <span class="input-shell">
+                <svg class="icon"><use href="#icon-shield"></use></svg>
+                <input type="password" id="settings-export-password" data-export-password
+                    autocomplete="current-password" required>
+            </span>
+        </label>
+        <p class="form-error" id="settings-password-error" data-export-password-error hidden></p>
+        <div class="dialog-actions">
+            <button type="button" class="btn btn-secondary" data-dialog-close>取消</button>
+            <button type="submit" class="btn btn-danger" data-export-password-submit>
+                <svg class="icon"><use href="#icon-download"></use></svg>
+                校验并下载
+            </button>
+        </div>
+    </form>
+</dialog>
+
+<dialog class="app-dialog" id="settings-reset-dialog" aria-labelledby="settings-reset-title">
+    <div class="dialog-card">
+        <div class="dialog-heading">
+            <span class="dialog-icon">
+                <svg class="icon"><use href="#icon-refresh"></use></svg>
+            </span>
+            <div>
+                <p class="eyebrow">恢复默认预览</p>
+                <h2 id="settings-reset-title">确认恢复默认配置</h2>
+            </div>
+            <button type="button" class="icon-button dialog-close" data-dialog-close
+                aria-label="关闭恢复默认预览">
+                <svg class="icon"><use href="#icon-x"></use></svg>
+            </button>
+        </div>
+        <p class="dialog-copy" data-reset-summary>正在检查可恢复的配置项…</p>
+        <div class="settings-reset-changes" data-reset-changes>
+            <div class="table-loading">
+                <span class="spinner"></span>
+                正在生成变更预览…
+            </div>
+        </div>
+        <p class="settings-protected-note">
+            <svg class="icon"><use href="#icon-shield"></use></svg>
+            敏感凭据、Token、API Key 与管理员用户名受保护，不会被重置。
+        </p>
+        <p class="form-error" data-reset-error hidden></p>
+        <div class="dialog-actions">
+            <button type="button" class="btn btn-secondary" data-dialog-close>取消</button>
+            <button type="button" class="btn btn-danger" data-reset-confirm disabled>
+                确认恢复默认
+            </button>
+        </div>
+    </div>
+</dialog>
+{% endblock %}

@@ -18,11 +18,15 @@ def index():
         from app.views.auth import login
 
         return login()
-    if page not in {'monitor', 'files', 'logs'}:
+    if page not in {'monitor', 'files', 'logs', 'settings'}:
         abort(404)
     if not current_user.is_authenticated:
         return login_manager.unauthorized()
 
+    if page == 'settings':
+        from app.views.settings import render_settings_page
+
+        return render_settings_page(request.args.get('section', 'general'))
     if page == 'files':
         from app.views.files import render_files
 

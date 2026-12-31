@@ -16,6 +16,7 @@ from app.views import auth as auth_module
 from app.views import files as files_module
 from app.views import index as index_module
 from app.views import logs as logs_module
+from app.views import settings as settings_module
 
 
 class FakeUser(UserMixin):
@@ -74,6 +75,7 @@ class PageRouteTest(unittest.TestCase):
             files_module.files_bp,
             index_module.index_bp,
             logs_module.logs_bp,
+            settings_module.settings_bp,
         ):
             self.app.register_blueprint(blueprint)
         self.client = self.app.test_client()
@@ -102,7 +104,35 @@ class PageRouteTest(unittest.TestCase):
         self.assertIn('href="/?page=monitor"', monitor_html)
         self.assertIn('href="/?page=files"', monitor_html)
         self.assertIn('href="/?page=logs"', monitor_html)
+        self.assertIn('href="/?page=settings&amp;section=general"', monitor_html)
         self.assertIn('data-page="logs"', logs_response.get_data(as_text=True))
+
+    def test_settings_query_sections_render_complete_authenticated_shell(self):
+        for section in ('general', 'scheduler', 'storage', 'media', 'backup'):
+            response = self.client.get(
+                '/',
+                query_string={'page': 'settings', 'section': section},
+            )
+            self.assertEqual(response.status_code, 200, section)
+            html = response.get_data(as_text=True)
+            self.assertIn('data-page="settings"', html)
+            self.assertIn(
+                f'<section class="panel-card settings-card" '
+                f'data-settings-root data-current-section="{section}">',
+                html,
+            )
+            self.assertRegex(
+                html,
+                rf'class="nav-subitem is-active"\s+data-settings-section="{section}"',
+            )
+
+        self.assertEqual(
+            self.client.get(
+                '/',
+                query_string={'page': 'settings', 'section': 'unknown'},
+            ).status_code,
+            404,
+        )
 
     def test_files_query_route_renders_encoded_breadcrumb_and_child_links(self):
         path = '/115open/Public/短剧 第1集'

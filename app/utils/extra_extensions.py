@@ -260,6 +260,35 @@ class FlaskFileChangeHandlerWrapper:
             self.sync_other_device_headers = {"Content-Type": "application/json; charset=UTF-8"}
             self.http = urllib3.PoolManager(timeout=urllib3.Timeout(connect=5, read=15))
 
+    def reconfigure(
+        self,
+        *,
+        timer_interval=None,
+        allowed_exts=None,
+        allowed_path_keywords=None,
+    ):
+        """Apply file-change settings that are safe to refresh in a running process."""
+        with self._lock:
+            if timer_interval is not None:
+                self.wait_time = int(timer_interval)
+            if allowed_exts is not None:
+                normalized_extensions = set()
+                for ext in allowed_exts:
+                    normalized = str(ext).strip().lower()
+                    if not normalized:
+                        continue
+                    normalized_extensions.add(
+                        normalized if normalized.startswith('.') else f'.{normalized}'
+                    )
+                self.allowed_extensions = normalized_extensions
+            if allowed_path_keywords is not None:
+                self.allowed_keywords = [
+                    str(keyword).strip()
+                    for keyword in allowed_path_keywords
+                    if str(keyword).strip()
+                ]
+        return self
+
     def reset_dest_timer(self, _func):
         with self._lock:
             if self.dest_timer:

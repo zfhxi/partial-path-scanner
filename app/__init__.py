@@ -4,12 +4,14 @@ from flask import Flask
 from app.models import LoginUser
 from app.extensions import redis_db, sqlite_db, login_manager, scheduler, storage_client, fc_handler, limiter
 from app.views import auth_bp, monitor_bp, files_bp, index_bp, logs_bp
+from app.views.settings import settings_bp
 from app.database import MonitoredFolder, User, ensure_monitored_folder_alias_column
 from app.utils import folder_scan, create_folder_scheduler, getLogger, setLogger
 from app.utils.logger import configure_logging, get_log_store
 from celery import Celery, Task
 from celery.signals import after_setup_logger, after_setup_task_logger
 from app.config import DevConfig, ProductionConfig
+from app.utils.config_service import ConfigService
 
 FLASK_DEBUG = os.getenv('FLASK_DEBUG', '0') == '1'
 if FLASK_DEBUG:
@@ -41,6 +43,10 @@ def create_app():
     flask_app.config.from_object(cfg)
     flask_app.json.ensure_ascii = False
     flask_app.extensions['log_store'] = get_log_store()
+    flask_app.extensions['config_service'] = ConfigService(
+        flask_app,
+        flask_app.config['CONFIG_YAML_PATH'],
+    )
 
     register_extensions(flask_app)
     register_blueprints(flask_app)
@@ -82,6 +88,7 @@ def register_blueprints(app):
     app.register_blueprint(files_bp)
     app.register_blueprint(index_bp)
     app.register_blueprint(logs_bp)
+    app.register_blueprint(settings_bp)
 
 
 def sync_default_user(app):

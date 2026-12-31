@@ -34,12 +34,12 @@ def _logging_integer(value, name, minimum):
 class BaseConfig(object):
     def __init__(self, yaml_path=None):
         self.APP_DIR = app_dir
-        self.CONFIG_DIR = config_dir
         self.LOG_DIR = log_dir
-        if yaml_path is not None:
-            YAML_LOADER = YAMLLoader(yaml_path)
-        else:
-            YAML_LOADER = YAMLLoader(os.path.join(config_dir, 'config.yaml'))
+        self.CONFIG_YAML_PATH = os.path.abspath(
+            yaml_path if yaml_path is not None else os.path.join(config_dir, 'config.yaml')
+        )
+        self.CONFIG_DIR = os.path.dirname(self.CONFIG_YAML_PATH)
+        YAML_LOADER = YAMLLoader(self.CONFIG_YAML_PATH)
         self._config = YAML_LOADER.get()
         # 配置加载
         self.DEBUG = False
@@ -120,7 +120,7 @@ class BaseConfig(object):
         )
         # SQLAlchemy
         self.SQLALCHEMY_DATABASE_URI = "sqlite:///" + os.path.join(
-            config_dir, read_deepvalue(self._config, 'databases', 'sqlite', 'path')
+            self.CONFIG_DIR, read_deepvalue(self._config, 'databases', 'sqlite', 'path')
         )
         self.SQLALCHEMY_TRACK_MODIFICATIONS = False  # 如果设置True,会消耗额外内存空间，它用于追踪对象修改并发送信号
         self.SQLALCHEMY_ECHO = False  # 调试设置为True
@@ -164,7 +164,9 @@ class BaseConfig(object):
 
 class DevConfig(BaseConfig):
     def __init__(self, yaml_path=None):
-        super().__init__(os.path.join(config_dir, 'config_dev.yaml'))
+        super().__init__(
+            yaml_path if yaml_path is not None else os.path.join(config_dir, 'config_dev.yaml')
+        )
         self.DEBUG = True
         self.ENV = 'development'
         self.ASSETS_DEBUG = True
