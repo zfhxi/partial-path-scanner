@@ -6,17 +6,25 @@ from app.extensions import redis_db, sqlite_db, login_manager, scheduler, storag
 from app.views import auth_bp, monitor_bp, files_bp, index_bp, logs_bp
 from app.database import MonitoredFolder, User, ensure_monitored_folder_alias_column
 from app.utils import folder_scan, create_folder_scheduler, getLogger, setLogger
+from app.utils.logger import configure_logging, get_log_store
 from celery import Celery, Task
-from celery.signals import after_setup_logger
+from celery.signals import after_setup_logger, after_setup_task_logger
 from app.config import DevConfig, ProductionConfig
-
-logger = getLogger("app_init")
 
 FLASK_DEBUG = os.getenv('FLASK_DEBUG', '0') == '1'
 if FLASK_DEBUG:
     cfg = DevConfig()
 else:
     cfg = ProductionConfig()
+
+configure_logging(
+    level=cfg.LOG_LEVEL,
+    retention_days=cfg.LOG_RETENTION_DAYS,
+    max_entries=cfg.LOG_MAX_ENTRIES,
+    max_db_mb=cfg.LOG_MAX_DB_MB,
+    db_path=cfg.LOG_DB_PATH,
+)
+logger = getLogger("app_init")
 
 CELERY_WORKER = (
     os.getenv('CELERY_WORKER', '0') == '1'
@@ -32,6 +40,7 @@ def create_app():
     )
     flask_app.config.from_object(cfg)
     flask_app.json.ensure_ascii = False
+    flask_app.extensions['log_store'] = get_log_store()
 
     register_extensions(flask_app)
     register_blueprints(flask_app)
@@ -156,6 +165,13 @@ def celery_init_app(app: Flask) -> Celery:
 @after_setup_logger.connect
 def setup_loggers(logger, *args, **kwargs):
     logger = setLogger(logger, name="celery")
+    logger.setLevel(cfg.LOG_LEVEL)
+
+
+@after_setup_task_logger.connect
+def setup_task_loggers(logger, *args, **kwargs):
+    logger = setLogger(logger, name="celery")
+    logger.setLevel(cfg.LOG_LEVEL)
 
 
 app, celery_app = create_app()

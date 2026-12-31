@@ -10,17 +10,72 @@
 {% endblock %}
 
 {% block content %}
-<header class="page-header">
-    <div>
+<header class="page-header page-header--compact log-page-header">
+    <div class="log-heading">
         <p class="eyebrow">Runtime Logs</p>
-        <h1 class="page-title">运行日志</h1>
-        <p class="page-subtitle">实时查看扫描、mtime 更新与 Webhook 处理记录，支持筛选和自动滚动。</p>
+        <div class="log-heading__main">
+            <h1 class="page-title">运行日志</h1>
+            <div class="log-summary" aria-label="日志存储与级别概览">
+                <span class="log-summary__pill" title="当前日志库总条数">
+                    <svg class="icon"><use href="#icon-logs"></use></svg>
+                    <span>总计</span>
+                    <strong id="logs-total">—</strong>
+                    <span>条</span>
+                </span>
+                <span class="log-summary__pill" title="SQLite WAL 日志库占用与上限">
+                    <svg class="icon"><use href="#icon-database"></use></svg>
+                    <strong id="logs-budget">— / — MiB</strong>
+                </span>
+                <span class="log-summary__pill" title="日志保留策略">
+                    <svg class="icon"><use href="#icon-clock"></use></svg>
+                    <span>保留</span>
+                    <strong id="logs-retention">—</strong>
+                    <span>天</span>
+                </span>
+                <button type="button" class="log-summary__alert log-summary__alert--error"
+                    data-level-shortcut="ERROR" aria-pressed="false" title="只看 ERROR 日志">
+                    <i aria-hidden="true"></i>
+                    <span>ERROR</span>
+                    <strong id="logs-error-count">0</strong>
+                </button>
+                <button type="button" class="log-summary__alert log-summary__alert--warning"
+                    data-level-shortcut="WARNING" aria-pressed="false" title="只看 WARNING 日志">
+                    <i aria-hidden="true"></i>
+                    <span>WARNING</span>
+                    <strong id="logs-warning-count">0</strong>
+                </button>
+            </div>
+        </div>
+        <p class="page-subtitle log-subtitle">实时查看扫描、mtime 更新与 Webhook 处理记录，支持筛选和自动滚动。</p>
     </div>
-    <div class="page-actions">
-        <a class="btn btn-secondary" href="{{ url_for('logs.logs_download') }}" data-no-pjax>
-            <svg class="icon"><use href="#icon-download"></use></svg>
-            下载日志
-        </a>
+    <div class="page-actions log-page-actions">
+        <button type="button" class="btn btn-secondary" id="log-follow" aria-pressed="true">
+            <svg class="icon"><use href="#icon-pause"></use></svg>
+            <span id="log-follow-label">暂停追踪</span>
+        </button>
+        <button type="button" class="btn btn-secondary" id="log-clear">
+            <svg class="icon"><use href="#icon-trash"></use></svg>
+            清空日志
+        </button>
+        <details class="log-export-menu" id="log-export-menu">
+            <summary class="btn btn-primary">
+                <svg class="icon"><use href="#icon-download"></use></svg>
+                导出下载
+                <svg class="icon log-export-menu__chevron"><use href="#icon-chevron"></use></svg>
+            </summary>
+            <div class="log-export-menu__panel">
+                <a class="log-export-option" id="log-export-text"
+                    href="{{ url_for('logs.logs_download') }}" data-no-pjax download>
+                    <strong>文本日志</strong>
+                    <span>.log · 按当前筛选导出</span>
+                </a>
+                <a class="log-export-option" id="log-export-jsonl"
+                    href="{{ url_for('logs.logs_download') }}?format=jsonl" data-no-pjax download>
+                    <strong>结构化日志</strong>
+                    <span>.jsonl · 每行一条 JSON</span>
+                </a>
+            </div>
+        </details>
     </div>
 </header>
 
@@ -28,43 +83,113 @@
 
 <section class="panel-card log-card">
     <div class="log-toolbar">
-        <label class="search-box">
-            <svg class="icon"><use href="#icon-search"></use></svg>
-            <input type="search" id="log-search" placeholder="筛选日志内容" autocomplete="off">
-        </label>
-        <label class="select-shell select-shell--compact">
-            <select id="log-level" aria-label="日志级别">
-                <option value="ALL">全部级别</option>
-                <option value="DEBUG">DEBUG</option>
-                <option value="INFO">INFO</option>
-                <option value="WARNING">WARNING</option>
-                <option value="ERROR">ERROR</option>
-                <option value="CRITICAL">CRITICAL</option>
-            </select>
-        </label>
-        <div class="log-toolbar__actions">
-            <button type="button" class="btn btn-secondary btn--sm" id="log-refresh">
-                <svg class="icon"><use href="#icon-refresh"></use></svg>
-                刷新
+        <div class="log-filter-row log-filter-row--levels">
+            <span class="log-filter-label">级别</span>
+            <div class="log-level-filters" id="log-level-filters" role="group" aria-label="日志级别筛选">
+                <button type="button" class="log-level-chip log-level-chip--all is-active"
+                    data-log-level="ALL" aria-pressed="true">
+                    全部
+                    <span class="log-level-chip__count" data-level-count="ALL">—</span>
+                </button>
+                <button type="button" class="log-level-chip log-level-chip--debug"
+                    data-log-level="DEBUG" aria-pressed="false">
+                    DEBUG
+                    <span class="log-level-chip__count" data-level-count="DEBUG">0</span>
+                </button>
+                <button type="button" class="log-level-chip log-level-chip--info"
+                    data-log-level="INFO" aria-pressed="false">
+                    INFO
+                    <span class="log-level-chip__count" data-level-count="INFO">0</span>
+                </button>
+                <button type="button" class="log-level-chip log-level-chip--warning"
+                    data-log-level="WARNING" aria-pressed="false">
+                    WARNING
+                    <span class="log-level-chip__count" data-level-count="WARNING">0</span>
+                </button>
+                <button type="button" class="log-level-chip log-level-chip--error"
+                    data-log-level="ERROR" aria-pressed="false">
+                    ERROR
+                    <span class="log-level-chip__count" data-level-count="ERROR">0</span>
+                </button>
+                <button type="button" class="log-level-chip log-level-chip--critical"
+                    data-log-level="CRITICAL" aria-pressed="false">
+                    CRITICAL
+                    <span class="log-level-chip__count" data-level-count="CRITICAL">0</span>
+                </button>
+            </div>
+            <button type="button" class="log-reset-filters" id="log-reset-filters" hidden>
+                <svg class="icon"><use href="#icon-x"></use></svg>
+                重置筛选
             </button>
-            <button type="button" class="btn btn-secondary btn--sm" id="log-follow" aria-pressed="true">
-                <svg class="icon"><use href="#icon-pause"></use></svg>
-                <span>滚动开启</span>
-            </button>
-            <button type="button" class="btn btn-ghost btn--sm" id="log-clear">清空视图</button>
+        </div>
+        <div class="log-filter-row log-filter-row--controls">
+            <label class="search-box log-search-box">
+                <svg class="icon"><use href="#icon-search"></use></svg>
+                <input type="search" id="log-search" placeholder="搜索日志关键词"
+                    autocomplete="off" aria-label="搜索日志关键词">
+                <kbd class="log-search-kbd" aria-hidden="true">/</kbd>
+                <button type="button" class="log-search-clear" id="log-search-clear"
+                    aria-label="清除关键词" title="清除关键词" hidden>
+                    <svg class="icon"><use href="#icon-x"></use></svg>
+                </button>
+            </label>
+            <label class="log-select-shell">
+                <span>来源</span>
+                <select id="log-source-filter" aria-label="日志来源筛选">
+                    <option value="all">全部来源</option>
+                    <option value="web">Web</option>
+                    <option value="celery">Celery</option>
+                    <option value="scheduler">调度器</option>
+                    <option value="system">系统</option>
+                </select>
+            </label>
+            <label class="log-select-shell">
+                <span>时间</span>
+                <select id="log-time-filter" aria-label="日志时间范围筛选">
+                    <option value="">全部时间</option>
+                    <option value="15m">近 15 分钟</option>
+                    <option value="1h">近 1 小时</option>
+                    <option value="6h">近 6 小时</option>
+                    <option value="24h">近 24 小时</option>
+                    <option value="7d">近 7 天</option>
+                </select>
+            </label>
+            <span class="log-module-filter" id="log-module-filter" hidden>
+                <span>模块</span>
+                <strong id="log-module-filter-value"></strong>
+                <button type="button" id="log-module-filter-clear" aria-label="清除模块筛选" title="清除模块筛选">
+                    <svg class="icon"><use href="#icon-x"></use></svg>
+                </button>
+            </span>
         </div>
     </div>
 
-    <div class="log-meta">
-        <span class="log-connection" id="log-connection"><i></i><span>正在连接…</span></span>
-        <span id="log-count-label">0 行</span>
+    <div class="log-viewer" id="log-viewer" tabindex="0" aria-label="结构化日志内容">
+        <div class="log-load-older" id="log-load-older" hidden>
+            <button type="button" class="log-load-older__button" id="log-load-older-button">
+                加载更早日志
+            </button>
+        </div>
+        <div class="log-empty" id="log-empty" role="status" aria-live="polite">
+            <span class="spinner"></span>
+            <span>正在加载日志…</span>
+        </div>
+        <div class="log-entries" id="log-entries" role="list" aria-label="日志条目"></div>
     </div>
 
-    <div class="log-viewer" id="log-viewer" tabindex="0" aria-label="日志内容">
-        <div class="log-empty" id="log-empty">
-            <span class="spinner spinner--light"></span>
-            正在读取日志…
-        </div>
+    <div class="log-unread" id="log-unread" hidden>
+        <button type="button" id="log-unread-button">
+            有 <span id="log-unread-count">0</span> 条新日志 · 回到底部
+        </button>
     </div>
+
+    <footer class="log-meta" aria-label="日志状态栏">
+        <span class="log-connection" id="log-connection">
+            <i aria-hidden="true"></i>
+            <span id="log-connection-label">正在连接…</span>
+        </span>
+        <span class="log-count" id="log-count-label">视图 0 条 / 总匹配 0 条</span>
+        <button type="button" class="log-back-button" id="log-back-to-bottom">回到底部</button>
+    </footer>
 </section>
 {% endblock %}

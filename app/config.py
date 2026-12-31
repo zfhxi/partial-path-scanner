@@ -8,6 +8,28 @@ app_dir = os.path.dirname(os.path.abspath(__file__))
 config_dir = os.path.join(app_dir, '../config/')
 log_dir = os.path.join(app_dir, '../log/')
 
+LOG_LEVELS = ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL')
+
+
+def _logging_value(logging_config, key, env_name, default):
+    if env_name in os.environ:
+        return os.environ[env_name]
+    return logging_config.get(key, default)
+
+
+def _logging_integer(value, name, minimum):
+    if isinstance(value, bool):
+        raise ValueError(f'logging.{name} 必须是整数')
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(f'logging.{name} 必须是整数')
+    try:
+        result = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f'logging.{name} 必须是整数') from exc
+    if result < minimum:
+        raise ValueError(f'logging.{name} 不能小于 {minimum}')
+    return result
+
 
 class BaseConfig(object):
     def __init__(self, yaml_path=None):
@@ -22,6 +44,29 @@ class BaseConfig(object):
         # 配置加载
         self.DEBUG = False
         self.TESTING = False
+        logging_config = self._config.get('logging') or {}
+        if not isinstance(logging_config, dict):
+            raise ValueError('logging 配置必须是映射')
+        log_level = _logging_value(logging_config, 'level', 'LOG_LEVEL', 'INFO')
+        self.LOG_LEVEL = str(log_level).strip().upper()
+        if self.LOG_LEVEL not in LOG_LEVELS:
+            raise ValueError(f'logging.level 必须是 {"、".join(LOG_LEVELS)} 之一')
+        self.LOG_RETENTION_DAYS = _logging_integer(
+            _logging_value(logging_config, 'retention_days', 'LOG_RETENTION_DAYS', 7),
+            'retention_days',
+            1,
+        )
+        self.LOG_MAX_ENTRIES = _logging_integer(
+            _logging_value(logging_config, 'max_entries', 'LOG_MAX_ENTRIES', 20000),
+            'max_entries',
+            100,
+        )
+        self.LOG_MAX_DB_MB = _logging_integer(
+            _logging_value(logging_config, 'max_db_mb', 'LOG_MAX_DB_MB', 10),
+            'max_db_mb',
+            1,
+        )
+        self.LOG_DB_PATH = os.path.join(self.LOG_DIR, 'logs.db')
 
         self.FLASK_HOST = read_deepvalue(self._config, 'flask', 'host')
         self.FLASK_PORT = int(read_deepvalue(self._config, 'flask', 'port'))

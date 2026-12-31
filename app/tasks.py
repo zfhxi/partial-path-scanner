@@ -3,7 +3,7 @@ from app.utils import getLogger, folder_scan, manual_scan
 from app.extensions import redis_db, storage_client, fc_handler
 
 
-logger = getLogger(__name__)
+logger = getLogger(__name__, source='celery')
 
 
 # shared_task usage can refer to https://flask.palletsprojects.com/en/stable/patterns/celery/

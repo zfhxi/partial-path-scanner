@@ -252,37 +252,201 @@ PUT /monitor/mtime/
 
 ## 日志 API
 
-### 读取增量内容
+日志接口读取独立的 SQLite WAL 环形日志库（默认 `log/logs.db`），均要求已登录会话。除历史兼容的
+`GET /logs/content/` 外，下述接口统一返回 `{"status", "message", "data"}` JSON 结构；参数错误返回
+HTTP `400`，存储或内部故障返回 HTTP `500`，错误体的 `data` 为空对象。
+
+日志时间以 Unix 秒级浮点时间戳存储。`entries` 数组无论首次加载、向前翻历史还是增量尾随，均按
+`id` 升序（旧到新）返回。
+
+### 查询日志
 
 ```http
-GET /logs/content/
-GET /logs/content/?offset=131072
+GET /logs/entries/
 ```
 
-返回：
+查询参数均可选：
+
+| 参数 | 说明 |
+| --- | --- |
+| `levels` | 逗号分隔的日志级别，可选 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`；省略或空值表示全部 |
+| `source` | `all`（默认）、`web`、`celery`、`scheduler`、`system` |
+| `module` | 对 `module` 字段做大小写不敏感子串筛选 |
+| `q` | 对 `message`、`module`、`logger_name`、`exception` 做大小写不敏感关键词筛选 |
+| `since` | 相对窗口 `15m`、`1h`、`6h`、`24h`、`7d`，或 Unix 秒时间戳，或 ISO-8601 时间 |
+| `before_id` | 查询 `id < before_id` 的更早记录，用于向前翻页 |
+| `after_id` | 查询 `id > after_id` 的新记录，用于增量尾随 |
+| `limit` | `1..500` 的整数，默认 `200` |
+
+`before_id` 与 `after_id` 不能同时传入。以 `after_id` 增量拉取时，服务返回游标之后最早的一页，
+便于调用方继续用返回的 `newest_id` 推进游标；其他模式返回符合筛选条件的最新一页并升序排列。
+
+成功响应示例：
 
 ```json
 {
-  "content": "纯文本日志片段",
-  "next_offset": 132580,
+  "status": "success",
+  "message": "日志查询成功",
+  "data": {
+    "entries": [
+      {
+        "id": 1024,
+        "ts": 1798716000.123,
+        "time": "26/12/31 19:20:00",
+        "full_time": "2026-12-31 19:20:00.123",
+        "level": "INFO",
+        "source": "web",
+        "logger": "app.utils.folder_monitor",
+        "module": "folder_monitor.py:111",
+        "pid": 13,
+        "message": "目录[/115open/Public]的遍历扫描开始...",
+        "exception": ""
+      }
+    ],
+    "has_more_before": true,
+    "oldest_id": 825,
+    "newest_id": 1024,
+    "latest_global_id": 1024,
+    "matched_total": 342
+  }
+}
+```
+
+字段语义：
+
+- `entries`：升序排列的日志记录；`time` 为两位年份本地时间，`full_time` 含毫秒。
+- `has_more_before`：当前结果之前是否还有更早的匹配记录；`after_id` 增量模式下固定为 `false`。
+- `oldest_id` / `newest_id`：本页首尾记录 ID；无记录时均为 `null`。
+- `latest_global_id`：全库最新记录 ID，不受筛选条件影响；空库为 `0`。
+- `matched_total`：仅按 `levels`、`source`、`module`、`q`、`since` 统计的匹配总数，不受游标和 `limit` 限制。
+
+未登录请求按既有 Flask-Login 行为跳转到登录页。非整数、越界、未知级别/来源、非法时间、同时使用
+`before_id` 与 `after_id` 等情况返回 HTTP `400`：
+
+```json
+{
+  "status": "error",
+  "message": "limit 不能大于 500",
+  "data": {}
+}
+```
+
+### 日志库元信息
+
+```http
+GET /logs/meta/
+```
+
+响应示例：
+
+```json
+{
+  "status": "success",
+  "message": "日志元信息获取成功",
+  "data": {
+    "total_entries": 4820,
+    "db_size_bytes": 1245184,
+    "db_size_display": "1.19 MiB",
+    "retention_days": 7,
+    "max_entries": 20000,
+    "max_db_mb": 10,
+    "counts_by_level": {
+      "DEBUG": 0,
+      "INFO": 4510,
+      "WARNING": 240,
+      "ERROR": 68,
+      "CRITICAL": 2
+    },
+    "counts_by_source": {"web": 3100, "celery": 1720},
+    "sources": ["web", "celery"],
+    "modules": ["folder_monitor.py", "scanner.py"]
+  }
+}
+```
+
+- `total_entries`、`counts_by_level` 与 `counts_by_source` 统计全库记录。
+- `db_size_bytes` 为 `logs.db` 与 `logs.db-wal` 的字节数之和，`db_size_display` 为二进制单位展示。
+- `sources` 与 `modules` 仅列出当前存在的值；`modules` 会去掉 `:行号` 后缀并去重。
+- `retention_days`、`max_entries`、`max_db_mb` 为当前生效配置。
+
+### 清空日志
+
+```http
+POST /logs/clear/
+Content-Type: application/json
+```
+
+请求体可省略，也可指定来源：
+
+```json
+{
+  "source": "web"
+}
+```
+
+`source` 可选 `all`（默认）、`web`、`celery`、`scheduler`、`system`。非法 JSON、非对象请求体或
+未知来源返回 HTTP `400`。清空后服务会执行 WAL checkpoint，并通过 `VACUUM` 回收空间。
+
+响应示例：
+
+```json
+{
+  "status": "success",
+  "message": "日志清空成功",
+  "data": {
+    "deleted": 248,
+    "db_size_bytes": 24576,
+    "db_size_display": "24.00 KiB"
+  }
+}
+```
+
+### 下载日志
+
+支持与 `GET /logs/entries/` 相同的筛选参数 `levels`、`source`、`module`、`q`、`since`，另加：
+
+| 参数 | 说明 |
+| --- | --- |
+| `format` | `text`（默认，扩展名 `.log`）或 `jsonl`（扩展名 `.jsonl`） |
+
+服务按数据库游标分批读取，不将全部记录一次载入内存，并返回附件：
+
+```http
+GET /logs/download/?format=jsonl&levels=WARNING,ERROR&since=24h
+```
+
+- 响应头：`Content-Disposition: attachment; filename="pps-logs-<YYYYMMDD-HHMMSS>.<log|jsonl>"`；`text`
+  的 `Content-Type` 为 `text/plain; charset=utf-8`，`jsonl` 为
+  `application/x-ndjson; charset=utf-8`。
+- `text`：每条记录一行 `[级别] [完整时间] [来源] [模块] [logger] pid=<pid> <消息>`，异常堆栈紧随其后；MIME 为 `text/plain`。
+- `jsonl`：每行一个 JSON 对象，字段与 `/logs/entries/` 的 `entries` 项一致；MIME 为 `application/x-ndjson`。
+- 文件内容按 `id` 升序导出，响应体由生成器分批产生，不预先把全部记录载入内存；`format`
+  非法时返回 HTTP `400` JSON 错误体。
+- 页面上的文本与 JSONL 下载链接同时标记 `data-no-pjax` 和 `download`，避免被 PJAX
+  接管，并随当前筛选条件更新 `href`。
+
+### 历史兼容：读取增量内容
+
+```http
+GET /logs/content/
+GET /logs/content/?offset=1024
+```
+
+该接口保留旧调用方的顶层响应结构，不额外包裹 `data`：
+
+```json
+{
+  "content": "[INFO] [2026-12-31 19:20:00.123] [web] [folder_monitor.py:111] [app.utils.folder_monitor] pid=13 目录扫描开始",
+  "next_offset": 1024,
   "reset": false
 }
 ```
 
-- 首次请求不传 `offset`，服务返回末尾最多 512 KB 内容，`reset` 为 `true`。
-- 后续请求传上次返回的 `next_offset`，服务只返回新增字节。
-- 文件被轮转或截断时，服务会自动回到末尾 512 KB，并将 `reset` 设为 `true`。
-- 单次最多读取 1 MB，并在必要时截断到最后一个换行符。
-
-页面使用 1.5 秒短轮询，不再依赖 SSE 或进程内全局游标。
-
-### 下载日志
-
-```http
-GET /logs/download/
-```
-
-返回 `app.log` 附件；文件不存在时返回 `404`。
+- 不传 `offset` 时返回最新最多 200 条格式化文本，`reset` 为 `true`，`next_offset` 为新游标 ID；
+  多条记录使用单个换行符连接，末尾不追加换行。
+- 传入 `offset` 时将其作为 `after_id`，返回其后最多 200 条升序文本，`reset` 为 `false`。
+- 后续请求使用上次的 `next_offset` 即可增量读取；没有新记录时 `content` 为空且游标保持不变。
+- `offset` 非法时返回 HTTP `400` 统一错误体。该兼容接口不提供筛选参数。
 
 ## Webhook
 

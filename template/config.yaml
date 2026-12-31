@@ -1,3 +1,10 @@
+logging:
+    # 运行日志统一写入 SQLite WAL 环形库（log/logs.db），以下配置均可省略。
+    # 同名环境变量 LOG_LEVEL / LOG_RETENTION_DAYS / LOG_MAX_ENTRIES / LOG_MAX_DB_MB 会覆盖本配置节。
+    level: INFO               # DEBUG | INFO | WARNING | ERROR | CRITICAL
+    retention_days: 7         # 日志保留天数，最小 1
+    max_entries: 20000        # 环形库最大保留条数，最小 100
+    max_db_mb: 10             # SQLite 主库 + WAL 磁盘软上限（MiB），最小 1
 flask:
     # webui 监听地址和端口
     host: 0.0.0.0
