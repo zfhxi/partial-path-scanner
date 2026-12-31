@@ -46,7 +46,7 @@
                 <small>CloudDrive · Plex / Emby</small>
             </div>
         </div>
-        <a class="sidebar__logout" href="{{ url_for('auth.logout') }}">
+        <a class="sidebar__logout" href="{{ url_for('auth.logout') }}" data-no-pjax>
             <svg class="icon"><use href="#icon-logout"></use></svg>
             <span>退出登录</span>
         </a>

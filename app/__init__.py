@@ -4,7 +4,7 @@ from flask import Flask
 from app.models import LoginUser
 from app.extensions import redis_db, sqlite_db, login_manager, scheduler, storage_client, fc_handler, limiter
 from app.views import auth_bp, monitor_bp, files_bp, index_bp, logs_bp
-from app.database import User, MonitoredFolder
+from app.database import MonitoredFolder, User, ensure_monitored_folder_alias_column
 from app.utils import folder_scan, create_folder_scheduler, getLogger, setLogger
 from celery import Celery, Task
 from celery.signals import after_setup_logger
@@ -56,6 +56,7 @@ def register_extensions(app):
     sqlite_db.init_app(app)
     with app.app_context():
         sqlite_db.create_all()
+        ensure_monitored_folder_alias_column(sqlite_db.engine)
     redis_db.init_app(app)
 
     if not CELERY_WORKER:

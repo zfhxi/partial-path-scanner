@@ -94,6 +94,15 @@ class BaseConfig(object):
         self.STORAGE_HOST = read_deepvalue(storage_providers, self.STORAGE_PROVIDER, 'host')
         self.STORAGE_USERNAME = read_deepvalue(storage_providers, self.STORAGE_PROVIDER, 'username')
         self.STORAGE_PASSWORD = read_deepvalue(storage_providers, self.STORAGE_PROVIDER, 'password')
+        provider_config = storage_providers.get(self.STORAGE_PROVIDER)
+        storage_timeout = (
+            provider_config.get('timeout', 15)
+            if isinstance(provider_config, dict)
+            else 15
+        )
+        self.STORAGE_TIMEOUT = float(storage_timeout)
+        if self.STORAGE_TIMEOUT <= 0:
+            raise ValueError('storage_providers.<provider>.timeout 必须大于 0')
         self.MEDIA_SERVERS = read_deepvalue(self._config, 'media_servers')
         self.UPDATE_MTIME_ON_STARTUP = str2bool(os.getenv('UPDATE_MTIME_ON_STARTUP', 'False'))
         self.UPDATE_MTIME_OF_ALL = str2bool(os.getenv('UPDATE_MTIME_OF_ALL', 'False'))

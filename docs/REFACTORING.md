@@ -14,7 +14,7 @@
 
 - 前端第三方运行库清零，页面只加载项目自己的 CSS 与 JavaScript。
 - 静态资源文件内容总量从约 **4.49 MB** 降到约 **71 KB**（不含模板和图片）。
-- 直接依赖从 22 项精简到 14 项：移除 10 个库，新增 `PyYAML`、`redis` 两个更直接的实现，并停止运行无实际任务的 Celery Beat 与 Flower 进程。
+- 直接依赖从 22 项精简到 15 项：移除 10 个库，新增 `PyYAML`、`redis` 两个替代实现并显式固定 `kombu`，同时停止运行无实际任务的 Celery Beat 与 Flower 进程。
 - 监控、文件浏览、日志三个主页面全部重写为统一视觉和交互。
 - 所有重复接口已合并或删除，接口行为记录在 [API.md](API.md)。
 - 后端通过 Python 编译检查、JavaScript 语法检查和 Flask 测试客户端冒烟测试。
@@ -27,7 +27,7 @@
 
 - 深翡翠绿圆角侧边栏，带轻微渐变、斜向纹理和高光；
 - 侧边栏中的导航项使用半透明圆角容器；
-- 选中项为白色，左侧保留圆角，右侧延伸进内容区；
+- 选中项为白色，左侧保留全胶囊圆角，右侧精确止于侧边栏边界并与内容区同底色相连；
 - 选中项右侧带绿色状态圆点；
 - 内容区使用暖白 / 浅灰绿表面、细边框和大圆角卡片；
 - 标题、统计卡片、表格、弹窗、按钮、状态徽标保持同一套颜色和圆角语言。
@@ -40,16 +40,17 @@
 
 1. **HTML 结构**：`sidebar.html` 在导航列表内放置一个独立的 `.nav-notch` 指示层，它不绑定任何具体链接，只负责表现当前选中行。
 2. **CSS 造型**：
-   - `.nav-notch` 使用与主内容区一致的背景色；
-   - 左侧圆角为 `18px`，右侧不加圆角并向内容区延伸；
-   - `::before` / `::after` 使用径向渐变生成上下两个四分之一圆，形成白色凹槽与深色侧边栏之间的内凹过渡；
-   - 指示层宽度比导航内容多出 `52px`，越过侧边栏右边缘进入内容区，从而与右侧白底连成一体。
+   - `.nav-notch`、伪元素和 `.main-panel` 统一使用 `--content-bg`，避免选中态与内容区产生色差；
+   - 左侧使用全胶囊圆角，右侧精确止于侧边栏边界，不再向内容区伸出矩形尾巴；
+   - `::before` / `::after` 使用 `radial-gradient` 生成半径 `20px` 的上下内凹圆弧，圆内透明露出侧边栏渐变与斜纹，圆外填充内容区底色；
+   - 侧边栏移除右边框并将阴影收敛到左下方，同时通过 1px 叠压隐藏内容面板左边框，确保选中态与右侧表面无缝衔接。
 3. **JavaScript 动效**：
    - 页面加载时根据当前激活项计算 `top` 和 `height`；
-   - 点击新导航项时，先更新激活态，再通过 `transform` / `height` 过渡把凹槽滑到新选项；
-   - 390 ms 后跳转页面，使跨页面导航也能看到完整滑动；
-   - 使用 `sessionStorage` 记录目标导航项，避免页面刷新后重复播放动画；
-   - 支持 `prefers-reduced-motion`，减少动效偏好用户会直接跳转；
+   - 主菜单、目录面包屑、子目录链接和刷新按钮通过原生 PJAX 局部替换 `.main-panel`，侧边栏、凹槽、Toast 和 SVG Sprite 保持常驻；
+   - 点击新导航项时，先在同一 DOM 内更新激活态，再通过 `transform` / `height` 过渡把凹槽滑到新选项，随后异步加载目标页面；
+   - 使用 `AbortController` 丢弃过期的并发响应，并以 `response.url` 写入 `history.pushState`，同时支持 `popstate` 前进 / 后退和登录过期整页兜底；
+   - 页面脚本通过 `App.registerPage(name, { mount, unmount })` 管理轮询、请求、监听器和弹窗生命周期；
+   - 支持 `prefers-reduced-motion`，减少动效偏好用户会关闭过渡动画；
    - 窗口尺寸变化时重新测量，窄屏下退化为普通白色胶囊选中态。
 
 ### 3. 页面重写
@@ -59,6 +60,7 @@
 - 由服务端 DataTables 改为原生 JS 拉取 `/monitor/list/` 并渲染。
 - 新增统计卡片、搜索筛选、状态开关、空状态、加载状态和错误状态。
 - 添加 / 编辑共用同一个 `<dialog>` 表单，删除、扫描、启停均使用统一确认弹窗与 Toast 提示。
+- 表格使用固定高度的垂直滚动区、吸顶表头和固定列宽，长路径、黑名单与时间文本以省略号展示并保留 `title`；分页支持 `10 / 20 / 50 / 全部`，默认 `10`，偏好保存到 `pps.monitor.pageSize`。
 
 #### 目录浏览
 
@@ -66,6 +68,8 @@
 - 新增路径面包屑、统计卡片、客户端筛选、状态徽标与图标按钮。
 - 添加监控、更新 mtime 使用统一弹窗组件。
 - 修复原页面所有操作按钮依赖全局 jQuery 和 DataTables 初始化的问题。
+- 表格拆分为序号、名称、修改时间、缓存 mtime、状态、操作六列，使用固定高度滚动区、吸顶表头与紧凑列宽，长名称保留完整 `title`；分页支持 `10 / 50 / 100 / 全部`，默认 `10`，偏好保存到 `pps.files.pageSize`。
+- 目录筛选会基于过滤结果重置到第 1 页；PJAX 切入新目录时重置页码但保留每页数量偏好，首次挂载前通过 `data-pagination-pending` 避免全部行闪现。
 
 #### 运行日志
 
@@ -108,6 +112,8 @@
 | `coloredlogs` | 标准库 `logging` | 去掉第三方日志格式化依赖，并修复重复添加 Handler 的问题 |
 | `Flower` | 删除 | Web 端不再提供 Flower 入口；容器内停止额外运行 Flower 进程 |
 | `Celery Beat` 进程 | 删除 | 项目没有 `beat_schedule`，周期任务由 APScheduler 承担 |
+| `Supervisor 4.2.5` | 升级到 `4.3.0` | `4.3.0` 在 Python 3.8+ 使用标准库 `importlib`，不再需要 `pkg_resources` / `setuptools` |
+| `Kombu` | 固定到 `5.4.2` | 新版 `Kombu 5.7.0` 要求 `redis-py >= 6.1`，与 `Celery 5.4.0` 的 Redis 5.x 支持范围冲突 |
 
 保留的核心依赖：Flask、Flask-Login、Flask-SQLAlchemy、Flask-APScheduler、Flask-Limiter、Celery、gevent、redis、urllib3、PyYAML、pypinyin、python-clouddrive2、python-openlist、supervisor。
 

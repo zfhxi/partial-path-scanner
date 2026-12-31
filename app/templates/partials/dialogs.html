@@ -25,6 +25,16 @@
                 <small>填写 CloudDrive / OpenList 中的绝对路径</small>
             </label>
 
+            <label class="form-field form-field--full">
+                <span class="form-label">目录别名</span>
+                <span class="input-shell">
+                    <svg class="icon"><use href="#icon-edit"></use></svg>
+                    <input id="{{ prefix }}-alias" name="alias" type="text" autocomplete="off"
+                        placeholder="可选，留空则显示目录路径">
+                </span>
+                <small>仅用于列表展示，不影响真实目录与调度</small>
+            </label>
+
             <label class="form-field form-field--switch">
                 <span>
                     <span class="form-label">启用监控</span>

@@ -1,8 +1,12 @@
-from clouddrive import CloudDriveClient, CloudDriveFileSystem
-from openlist import OpenlistClient, OpenlistFileSystem
+import errno
 import json
 import os
+from functools import cached_property
 from threading import RLock, Timer
+
+import grpc
+from clouddrive import CloudDriveClient, CloudDriveFileSystem
+from openlist import OpenlistClient, OpenlistFileSystem
 
 import urllib3
 
@@ -10,17 +14,94 @@ from .logger import getLogger
 
 logger = getLogger(__name__)
 
+DEFAULT_CLOUDDRIVE_RPC_TIMEOUT = 15.0
+
+
+class StorageTimeoutError(TimeoutError):
+    """Raised when an upstream storage request exceeds its deadline."""
+
+
+class StorageUpstreamError(RuntimeError):
+    """Raised when an upstream storage RPC fails."""
+
+
+def find_grpc_error(exc):
+    seen = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, grpc.RpcError):
+            return current
+        seen.add(id(current))
+        current = getattr(current, '__cause__', None) or getattr(current, '__context__', None)
+    return None
+
+
+def _rpc_status_name(rpc_error):
+    try:
+        return rpc_error.code().name
+    except Exception:
+        return 'UNKNOWN'
+
+
+def _is_timeout_error(exc, rpc_error):
+    if isinstance(exc, (TimeoutError, grpc.FutureTimeoutError)):
+        return True
+    if rpc_error is not None:
+        try:
+            return rpc_error.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+        except Exception:
+            return False
+    return getattr(exc, 'errno', None) == errno.ETIMEDOUT
+
+
+class _TimeoutGrpcStub:
+    """Inject a deadline into generated gRPC stub calls."""
+
+    def __init__(self, stub, timeout):
+        self._stub = stub
+        self._timeout = timeout
+
+    def __getattr__(self, name):
+        method = getattr(self._stub, name)
+        if not callable(method):
+            return method
+
+        def call(*args, **kwargs):
+            kwargs.setdefault('timeout', self._timeout)
+            return method(*args, **kwargs)
+
+        return call
+
+
+class _TimeoutCloudDriveClient(CloudDriveClient):
+    def __init__(self, origin, username, password, timeout):
+        self.__dict__['_rpc_timeout'] = timeout
+        super().__init__(origin, username, password)
+
+    @cached_property
+    def stub(self):
+        return _TimeoutGrpcStub(super().stub, self.__dict__['_rpc_timeout'])
+
 
 class FlaskStorageClientWrapper:
     def __init__(self, app=None):
         self.app = app
+        self.timeout = DEFAULT_CLOUDDRIVE_RPC_TIMEOUT
         if app is not None:
             self.init_app(app)
 
     def connect_fs(self):
         if self.provider == 'clouddrive2':
-            self.client = CloudDriveClient(self.host, self.username, self.password)
-            self.fs = CloudDriveFileSystem(self.client)
+            try:
+                self.client = _TimeoutCloudDriveClient(
+                    self.host,
+                    self.username,
+                    self.password,
+                    self.timeout,
+                )
+                self.fs = CloudDriveFileSystem(self.client)
+            except (TimeoutError, grpc.RpcError, grpc.FutureTimeoutError) as exc:
+                self._raise_storage_error('login', exc)
         elif self.provider == 'openlist':
             self.client = OpenlistClient(self.host, self.username, self.password)
             self.fs = OpenlistFileSystem(self.client)
@@ -33,16 +114,59 @@ class FlaskStorageClientWrapper:
         self.host = app.config['STORAGE_HOST']
         self.username = app.config['STORAGE_USERNAME']
         self.password = app.config['STORAGE_PASSWORD']
+        self.timeout = float(
+            app.config.get('STORAGE_TIMEOUT', DEFAULT_CLOUDDRIVE_RPC_TIMEOUT)
+        )
         self.connect_fs()
         app.extensions['storage_client'] = self
 
+    def _should_reconnect(self, exc):
+        return "Failed to connect to remote host" in str(exc)
+
+    def _raise_storage_error(self, method, exc):
+        if isinstance(
+            exc,
+            (FileNotFoundError, PermissionError, FileExistsError, IsADirectoryError, NotADirectoryError),
+        ):
+            raise exc
+        if isinstance(exc, OSError) and exc.errno not in (None, errno.EIO, errno.ETIMEDOUT):
+            raise exc
+        rpc_error = find_grpc_error(exc)
+        if _is_timeout_error(exc, rpc_error):
+            logger.warning(
+                "CloudDrive2 上游请求超时：method=%s timeout=%.1fs",
+                method,
+                self.timeout,
+            )
+            raise StorageTimeoutError(f"CloudDrive2 上游请求超时：{method}") from (
+                rpc_error or exc
+            )
+        if rpc_error is not None:
+            logger.error(
+                "CloudDrive2 上游 gRPC 请求失败：method=%s code=%s",
+                method,
+                _rpc_status_name(rpc_error),
+            )
+            raise StorageUpstreamError(f"CloudDrive2 上游 gRPC 请求失败：{method}") from rpc_error
+        raise exc
+
     def _call(self, method, *args, **kwargs):
+        call = getattr(self.fs, method)
+        provider = getattr(self, 'provider', None)
         try:
-            return getattr(self.fs, method)(*args, **kwargs)
-        except OSError as exc:
-            if "Failed to connect to remote host" in str(exc):
+            return call(*args, **kwargs)
+        except (OSError, TimeoutError, grpc.RpcError, grpc.FutureTimeoutError) as exc:
+            if self._should_reconnect(exc):
                 self.connect_fs()
-                return getattr(self.fs, method)(*args, **kwargs)
+                call = getattr(self.fs, method)
+                try:
+                    return call(*args, **kwargs)
+                except (OSError, TimeoutError, grpc.RpcError, grpc.FutureTimeoutError) as retry_exc:
+                    if provider == 'clouddrive2':
+                        self._raise_storage_error(method, retry_exc)
+                    raise
+            if provider == 'clouddrive2':
+                self._raise_storage_error(method, exc)
             raise
 
     def attr(self, *args, **kwargs):

@@ -20,7 +20,7 @@ JSON 接口成功时返回：
 }
 ```
 
-常见状态码：`400` 参数错误，`404` 资源不存在，`409` 目录冲突，`500` 任务或服务端异常。
+常见状态码：`400` 参数错误，`404` 资源不存在，`409` 目录冲突，`500` 任务或服务端异常，`502` 上游存储服务请求失败，`504` 上游存储服务响应超时。
 
 ## 页面
 
@@ -36,6 +36,10 @@ JSON 接口成功时返回：
 
 旧入口 `/index/`、`/monitor/` 页面路由和重复的 `/auth/register` 代码已移除。
 
+### 目录浏览错误
+
+`GET /files/` 和 `GET /files/<path>/` 会直接访问存储 provider。目标不存在或不是目录时返回 `404`；上游存储请求超时（包括 CloudDrive2 gRPC 超时）返回 `504`，其他上游 RPC 故障返回 `502`。错误响应沿用页面错误响应风格，不返回上游凭据或详细 RPC 元数据。
+
 ## 监控目录 API
 
 ### 查询列表
@@ -50,6 +54,7 @@ GET /monitor/list/
 [
   {
     "name": "/115/Public/影视",
+    "alias": "影视库",
     "enabled": true,
     "blacklist": "/115/Public/临时,/115/Public/待整理",
     "interval": "1d",
@@ -59,6 +64,9 @@ GET /monitor/list/
   }
 ]
 ```
+
+- `name`：真实监控目录路径，也是唯一标识、调度、扫描与增删改操作的依据。
+- `alias`：可选展示别名；未配置或旧数据默认返回 `""`，前端在别名非空时显示别名，否则显示 `name`。
 
 ### 添加目录
 
@@ -70,6 +78,7 @@ Content-Type: application/json
 ```json
 {
   "folder": "/115/Public/影视",
+  "alias": "影视库",
   "enabled": true,
   "interval": "1d",
   "offset": 0.1,
@@ -79,6 +88,7 @@ Content-Type: application/json
 ```
 
 - `folder`：必填，非空路径。
+- `alias`：可选字符串，默认 `""`；保存前会去除首尾空白，仅用于界面展示，不影响真实目录、唯一标识、调度或扫描。
 - `enabled`：布尔值，默认 `true`。
 - `interval`：必填，`timeparse` 支持的间隔，例如 `30m`、`12h`、`1d`。
 - `offset`：大于等于 `0` 的数字，用作调度随机延迟比例。
@@ -99,6 +109,7 @@ PUT /monitor/edit/
 {
   "folder": "/115/Public/影视",
   "new_folder": "/115/Public/电影",
+  "alias": "",
   "enabled": true,
   "interval": "2h",
   "offset": 0.1,
@@ -106,6 +117,8 @@ PUT /monitor/edit/
   "mtime_update_strategy": "disabled"
 }
 ```
+
+编辑时传空字符串或省略 `alias` 都会清除别名，列表恢复显示真实目录路径；目录重命名、启用/暂停、删除、扫描和 mtime 任务仍以真实 `folder` 路径为准。
 
 ### 启用 / 暂停
 

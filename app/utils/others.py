@@ -33,3 +33,20 @@ def timestamp_to_datetime(timestamp):
     except (TypeError, ValueError):
         return '-'
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp))
+
+
+def timestamp_to_file_datetime(timestamp):
+    """Return compact and full display strings for file browser times."""
+    if timestamp in (None, '', '-'):
+        return '-', '-'
+    try:
+        timestamp = float(timestamp)
+        if timestamp == 0:
+            return '-', '-'
+        local_time = time.localtime(timestamp)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return '-', '-'
+    return (
+        time.strftime("%y/%m/%d %H:%M", local_time),
+        time.strftime("%Y-%m-%d %H:%M:%S", local_time),
+    )

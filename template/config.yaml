@@ -41,6 +41,7 @@ storage_providers:
         host: http://xxx.xxx.xxx.xxx:19798
         username: xxx@mail.com
         password: xxxxx
+        timeout: 15 # CloudDrive2 gRPC 单次请求超时（秒）
 media_servers:
     # 媒体服务器配置，如果emby和embystrm的host相同，请不要同时开启！
     plex:

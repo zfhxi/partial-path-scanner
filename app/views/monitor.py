@@ -27,6 +27,11 @@ def _record(folder):
     return sqlite_db.session.get(MonitoredFolder, folder)
 
 
+def _record_alias(record):
+    value = getattr(record, 'alias', '') or ''
+    return value.strip() if isinstance(value, str) else ''
+
+
 def _schedule_mtime_task(strategy, folder, blacklist):
     servers_cfg = current_app.config['MEDIA_SERVERS']
     if strategy == 'partial':
@@ -65,6 +70,7 @@ def monitored_folder_add():
 
     record = MonitoredFolder(
         folder=folder,
+        alias=data['alias'],
         enabled=data['enabled'],
         blacklist=data['blacklist'],
         interval=data['interval'],
@@ -103,6 +109,7 @@ def monitored_folder_edit():
 
     try:
         if new_folder == folder:
+            record.alias = data['alias']
             record.enabled = data['enabled']
             record.blacklist = data['blacklist']
             record.interval = data['interval']
@@ -112,6 +119,7 @@ def monitored_folder_edit():
             sqlite_db.session.delete(record)
             target_record = MonitoredFolder(
                 folder=new_folder,
+                alias=data['alias'],
                 enabled=data['enabled'],
                 blacklist=data['blacklist'],
                 interval=data['interval'],
@@ -214,6 +222,7 @@ def monitored_folder_list():
         folders.append(
             {
                 'name': record.folder,
+                'alias': _record_alias(record),
                 'enabled': bool(record.enabled),
                 'blacklist': ','.join(record.blacklist or []),
                 'interval': record.interval,

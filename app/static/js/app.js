@@ -1,9 +1,18 @@
 (function () {
     'use strict';
 
-    const NAV_TRANSITION_KEY = 'pps.nav.transition';
-    const prefersReducedMotion = () =>
-        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const PJAX_PROGRESS_DELAY = 120;
+    const pageRegistry = new Map();
+    let activePage = null;
+    let sidebarController = null;
+    let navigationController = null;
+    let navigationSequence = 0;
+    let progressTimer = null;
+    let progressElement = null;
+    let busyElement = null;
+    let pjaxEnabled = false;
+    let shellInitialized = false;
+    let renderedUrl = null;
 
     function createIcon(symbolId) {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -29,9 +38,249 @@
 
     function debounce(callback, delay = 180) {
         let timer = null;
-        return function debounced(...args) {
+        function debounced(...args) {
             window.clearTimeout(timer);
             timer = window.setTimeout(() => callback.apply(this, args), delay);
+        }
+        debounced.cancel = () => {
+            if (timer !== null) {
+                window.clearTimeout(timer);
+                timer = null;
+            }
+        };
+        return debounced;
+    }
+
+    function isAbortError(error) {
+        return Boolean(error && error.name === 'AbortError');
+    }
+
+    function readStoredPageSize(key) {
+        try {
+            const storage = window.localStorage;
+            return storage ? storage.getItem(key) : null;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    function writeStoredPageSize(key, value) {
+        try {
+            const storage = window.localStorage;
+            if (storage) storage.setItem(key, String(value));
+        } catch (error) {
+            return;
+        }
+    }
+
+    function normalizePageSize(value, pageSizes, fallback) {
+        const candidate = String(value);
+        for (const size of pageSizes) {
+            if (String(size) === candidate) return size;
+        }
+        return fallback;
+    }
+
+    function createTablePagination(options = {}) {
+        const root = options.root || document;
+        let container = null;
+        if (typeof options.container === 'string') {
+            container =
+                root && typeof root.querySelector === 'function'
+                    ? root.querySelector(options.container)
+                    : null;
+        } else if (options.container && typeof options.container.querySelector === 'function') {
+            container = options.container;
+        }
+
+        const allowedSizes = [];
+        const suppliedSizes = Array.isArray(options.pageSizes) ? options.pageSizes : [10];
+        suppliedSizes.forEach((size) => {
+            const normalized =
+                String(size).toLowerCase() === 'all' ? 'all' : Number(size);
+            const valid =
+                normalized === 'all' ||
+                (Number.isInteger(normalized) && normalized > 0);
+            if (
+                valid &&
+                !allowedSizes.some((existing) => String(existing) === String(normalized))
+            ) {
+                allowedSizes.push(normalized);
+            }
+        });
+        if (!allowedSizes.length) allowedSizes.push(10);
+
+        const fallbackSize = normalizePageSize(
+            options.defaultPageSize ?? 10,
+            allowedSizes,
+            allowedSizes[0],
+        );
+        const storageKey =
+            typeof options.storageKey === 'string' ? options.storageKey : '';
+        const onChange =
+            typeof options.onChange === 'function' ? options.onChange : () => {};
+
+        const storedSize = storageKey ? readStoredPageSize(storageKey) : null;
+        let pageSize = normalizePageSize(storedSize, allowedSizes, fallbackSize);
+        if (
+            storageKey &&
+            storedSize !== null &&
+            String(storedSize) !== String(pageSize)
+        ) {
+            writeStoredPageSize(storageKey, pageSize);
+        }
+        let page = 1;
+        let total = 0;
+        let destroyed = false;
+        const cleanups = [];
+
+        const select = container ? container.querySelector('[data-page-size]') : null;
+        const summary = container
+            ? container.querySelector('[data-pagination-summary]')
+            : null;
+        const buttons = container
+            ? Array.from(container.querySelectorAll('[data-page-action]'))
+            : [];
+
+        function getPageCount() {
+            if (pageSize === 'all' || total <= 0) return 1;
+            return Math.max(1, Math.ceil(total / Number(pageSize)));
+        }
+
+        function clampPage() {
+            page = Math.min(Math.max(1, Number(page) || 1), getPageCount());
+            return page;
+        }
+
+        function state() {
+            return {
+                page,
+                pageSize,
+                total,
+                pageCount: getPageCount(),
+            };
+        }
+
+        function notify() {
+            if (!destroyed) onChange(state());
+        }
+
+        function render() {
+            if (destroyed || !container) return;
+            clampPage();
+            const count = getPageCount();
+            if (select && select.value !== String(pageSize)) {
+                select.value = String(pageSize);
+            }
+            if (summary) {
+                summary.textContent = `第 ${page} / ${count} 页 · 共 ${total} 条`;
+            }
+            const atFirst = page <= 1 || pageSize === 'all' || count <= 1;
+            const atLast = page >= count || pageSize === 'all' || count <= 1;
+            buttons.forEach((button) => {
+                const action =
+                    button.getAttribute('data-page-action') ||
+                    (button.dataset && button.dataset.pageAction);
+                if (action === 'first' || action === 'prev') {
+                    button.disabled = atFirst;
+                } else {
+                    button.disabled = atLast;
+                }
+            });
+        }
+
+        function setTotal(nextTotal) {
+            const numeric = Number(nextTotal);
+            total = Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0;
+            clampPage();
+            render();
+            return total;
+        }
+
+        function getSlice(items) {
+            const list = Array.isArray(items) ? items : Array.from(items || []);
+            setTotal(list.length);
+            if (pageSize === 'all') return list.slice();
+            const numericSize = Number(pageSize);
+            const start = (page - 1) * numericSize;
+            return list.slice(start, start + numericSize);
+        }
+
+        function setPage(nextPage) {
+            const numeric = Number(nextPage);
+            const requested = Number.isFinite(numeric) ? Math.trunc(numeric) : 1;
+            const next = Math.min(Math.max(1, requested), getPageCount());
+            const changed = next !== page;
+            page = next;
+            render();
+            if (changed) notify();
+            return page;
+        }
+
+        function resetPage() {
+            page = 1;
+            render();
+            return page;
+        }
+
+        function setPageSize(nextSize) {
+            const normalized = normalizePageSize(nextSize, allowedSizes, pageSize);
+            if (String(normalized) === String(pageSize)) return pageSize;
+            pageSize = normalized;
+            page = 1;
+            if (storageKey) writeStoredPageSize(storageKey, pageSize);
+            render();
+            notify();
+            return pageSize;
+        }
+
+        function setVisible(visible) {
+            if (container) container.hidden = !visible;
+        }
+
+        if (select) {
+            const handleChange = () => {
+                if (!destroyed) setPageSize(select.value);
+            };
+            select.addEventListener('change', handleChange);
+            cleanups.push(() => select.removeEventListener('change', handleChange));
+        }
+
+        buttons.forEach((button) => {
+            const handleClick = () => {
+                if (destroyed || button.disabled) return;
+                const action =
+                    button.getAttribute('data-page-action') ||
+                    (button.dataset && button.dataset.pageAction);
+                if (action === 'first') setPage(1);
+                else if (action === 'prev') setPage(page - 1);
+                else if (action === 'next') setPage(page + 1);
+                else if (action === 'last') setPage(getPageCount());
+            };
+            button.addEventListener('click', handleClick);
+            cleanups.push(() => button.removeEventListener('click', handleClick));
+        });
+
+        render();
+
+        return {
+            setTotal,
+            getTotal: () => total,
+            getSlice,
+            setPage,
+            resetPage,
+            getPage: () => page,
+            setPageSize,
+            getPageSize: () => pageSize,
+            getPageCount,
+            setVisible,
+            render,
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                cleanups.forEach((cleanup) => cleanup());
+                cleanups.length = 0;
+            },
         };
     }
 
@@ -53,6 +302,7 @@
                 body,
             });
         } catch (error) {
+            if (isAbortError(error)) throw error;
             throw new Error('网络连接失败，请检查服务是否正在运行');
         }
 
@@ -137,11 +387,10 @@
 
     function initSidebarNotch() {
         const nav = document.getElementById('sidebar-nav');
-        if (!nav) return;
+        if (!nav) return null;
         const notch = nav.querySelector('.nav-notch');
-        if (!notch) return;
-        let active = nav.querySelector('.nav-item.is-active');
-        if (!active) return;
+        if (!notch) return null;
+        const items = Array.from(nav.querySelectorAll('.nav-item'));
 
         const place = (item, immediate = false) => {
             if (!item) return;
@@ -154,75 +403,54 @@
             }
         };
 
-        let previous = null;
-        try {
-            previous = window.sessionStorage.getItem(NAV_TRANSITION_KEY);
-            window.sessionStorage.removeItem(NAV_TRANSITION_KEY);
-        } catch (error) {
-            previous = null;
-        }
-
-        const previousItem =
-            previous && previous !== active.dataset.nav
-                ? nav.querySelector(`.nav-item[data-nav="${window.CSS && CSS.escape ? CSS.escape(previous) : previous}"]`)
-                : null;
-
-        place(previousItem || active, true);
-        notch.classList.add('is-ready');
-        if (previousItem && !prefersReducedMotion()) {
-            window.requestAnimationFrame(() => window.requestAnimationFrame(() => place(active)));
-        }
-
-        window.addEventListener('resize', debounce(() => {
-            active = nav.querySelector('.nav-item.is-active');
-            place(active, true);
-        }, 120));
-
-        nav.addEventListener('click', (event) => {
-            const link = event.target.closest('.nav-item');
-            if (!link || link.classList.contains('is-active')) return;
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.target === '_blank') return;
-
-            event.preventDefault();
-            nav.querySelectorAll('.nav-item').forEach((item) => {
-                item.classList.toggle('is-active', item === link);
-                item.removeAttribute('aria-current');
+        const setActive = (name, immediate = false) => {
+            const target = items.find((item) => item.dataset.nav === name);
+            if (!target) return false;
+            items.forEach((item) => {
+                const isActive = item === target;
+                item.classList.toggle('is-active', isActive);
+                if (isActive) item.setAttribute('aria-current', 'page');
+                else item.removeAttribute('aria-current');
             });
-            link.setAttribute('aria-current', 'page');
-            active = link;
-            place(link);
-            try {
-                window.sessionStorage.setItem(NAV_TRANSITION_KEY, link.dataset.nav);
-            } catch (error) {
-                // Navigation still works when sessionStorage is unavailable.
-            }
+            place(target, immediate);
+            return true;
+        };
 
-            window.setTimeout(() => {
-                window.location.href = link.href;
-            }, prefersReducedMotion() ? 0 : 390);
-        });
+        const sync = (immediate = false) => {
+            const active = nav.querySelector('.nav-item.is-active');
+            if (active) place(active, immediate);
+        };
+
+        window.addEventListener('resize', debounce(() => sync(true), 120));
+        place(nav.querySelector('.nav-item.is-active'), true);
+        notch.classList.add('is-ready');
+        return { setActive, sync };
     }
 
     function initDialogs() {
         document.addEventListener('click', (event) => {
-            const closeButton = event.target.closest('[data-dialog-close]');
+            const target =
+                event.target && typeof event.target.closest === 'function' ? event.target : null;
+            if (!target) return;
+
+            const closeButton = target.closest('[data-dialog-close]');
             if (closeButton) {
                 const dialog = closeButton.closest('dialog');
                 if (dialog) dialog.close('cancel');
                 return;
             }
 
-            if (event.target instanceof HTMLDialogElement) {
-                const bounds = event.target.getBoundingClientRect();
+            if (target instanceof HTMLDialogElement) {
+                const bounds = target.getBoundingClientRect();
                 const outside =
                     event.clientX < bounds.left ||
                     event.clientX > bounds.right ||
                     event.clientY < bounds.top ||
                     event.clientY > bounds.bottom;
-                if (outside) event.target.close('cancel');
+                if (outside) target.close('cancel');
             }
 
-            const flashClose = event.target.closest('[data-dismiss-flash]');
+            const flashClose = target.closest('[data-dismiss-flash]');
             if (flashClose) {
                 const flash = flashClose.closest('.flash');
                 if (flash) flash.remove();
@@ -234,60 +462,78 @@
         constructor(prefix, options = {}) {
             this.prefix = prefix;
             this.onSaved = options.onSaved || (() => {});
-            this.dialog = document.getElementById(`${prefix}-folder-dialog`);
-            this.form = document.getElementById(`${prefix}-folder-form`);
+            this.controller = new AbortController();
+            this.destroyed = false;
+            this.focusTimer = null;
+            this._handleSubmit = (event) => this.submit(event);
+            this._handleClose = () => {
+                this.editingFolder = null;
+                if (this.aliasInput) this.aliasInput.value = '';
+            };
+
+            const container = options.root || document;
+            this.dialog = container.querySelector(`#${prefix}-folder-dialog`);
+            this.form = container.querySelector(`#${prefix}-folder-form`);
             if (!this.dialog || !this.form) return;
 
-            this.title = document.getElementById(`${prefix}-folder-title`);
-            this.folderInput = document.getElementById(`${prefix}-folder`);
-            this.enabledInput = document.getElementById(`${prefix}-enabled`);
-            this.intervalInput = document.getElementById(`${prefix}-interval`);
-            this.offsetInput = document.getElementById(`${prefix}-offset`);
-            this.blacklistInput = document.getElementById(`${prefix}-blacklist`);
-            this.strategyInput = document.getElementById(`${prefix}-strategy`);
+            this.title = container.querySelector(`#${prefix}-folder-title`);
+            this.folderInput = container.querySelector(`#${prefix}-folder`);
+            this.aliasInput = container.querySelector(`#${prefix}-alias`);
+            this.enabledInput = container.querySelector(`#${prefix}-enabled`);
+            this.intervalInput = container.querySelector(`#${prefix}-interval`);
+            this.offsetInput = container.querySelector(`#${prefix}-offset`);
+            this.blacklistInput = container.querySelector(`#${prefix}-blacklist`);
+            this.strategyInput = container.querySelector(`#${prefix}-strategy`);
             this.strategyField = this.form.querySelector('[data-strategy-field]');
-            this.errorElement = document.getElementById(`${prefix}-folder-error`);
-            this.submitButton = document.getElementById(`${prefix}-folder-submit`);
+            this.errorElement = container.querySelector(`#${prefix}-folder-error`);
+            this.submitButton = container.querySelector(`#${prefix}-folder-submit`);
             this.editingFolder = null;
 
-            this.form.addEventListener('submit', (event) => this.submit(event));
-            this.dialog.addEventListener('close', () => {
-                this.editingFolder = null;
-            });
+            this.form.addEventListener('submit', this._handleSubmit);
+            this.dialog.addEventListener('close', this._handleClose);
         }
 
         reset() {
             this.form.reset();
             this.enabledInput.checked = true;
+            if (this.aliasInput) this.aliasInput.value = '';
             this.errorElement.hidden = true;
             this.errorElement.textContent = '';
             this.folderInput.readOnly = false;
             if (this.strategyField) this.strategyField.hidden = false;
         }
 
+        focusFolderInput() {
+            window.clearTimeout(this.focusTimer);
+            this.focusTimer = window.setTimeout(() => {
+                if (!this.destroyed) this.folderInput.focus();
+            }, 50);
+        }
+
         openCreate(folder = '') {
-            if (!this.dialog) return;
+            if (!this.dialog || this.destroyed) return;
             this.reset();
             this.editingFolder = null;
             this.title.textContent = '添加监控目录';
             if (folder) this.folderInput.value = folder;
             this.dialog.showModal();
-            window.setTimeout(() => this.folderInput.focus(), 50);
+            this.focusFolderInput();
         }
 
         openEdit(record) {
-            if (!this.dialog) return;
+            if (!this.dialog || this.destroyed) return;
             this.reset();
             this.editingFolder = record.name;
             this.title.textContent = '编辑监控目录';
             this.folderInput.value = record.name;
+            if (this.aliasInput) this.aliasInput.value = record.alias || '';
             this.enabledInput.checked = Boolean(record.enabled);
             this.intervalInput.value = record.interval;
             this.offsetInput.value = record.offset;
             this.blacklistInput.value = record.blacklist || '';
             if (this.strategyField) this.strategyField.hidden = true;
             this.dialog.showModal();
-            window.setTimeout(() => this.folderInput.focus(), 50);
+            this.focusFolderInput();
         }
 
         showError(message) {
@@ -297,11 +543,12 @@
 
         async submit(event) {
             event.preventDefault();
-            if (!this.form.reportValidity()) return;
+            if (this.destroyed || !this.form.reportValidity()) return;
 
             const folder = this.folderInput.value.trim();
             const payload = {
                 folder: this.editingFolder || folder,
+                alias: this.aliasInput ? this.aliasInput.value.trim() : '',
                 enabled: this.enabledInput.checked,
                 interval: this.intervalInput.value.trim(),
                 offset: this.offsetInput.value.trim(),
@@ -319,16 +566,458 @@
             this.errorElement.hidden = true;
             setButtonBusy(this.submitButton, true, '保存中…');
             try {
-                const result = await api(url, { method, body: payload });
+                const result = await api(url, {
+                    method,
+                    body: payload,
+                    signal: this.controller.signal,
+                });
+                if (this.destroyed) return;
                 toast(result.message || '保存成功');
                 this.dialog.close('saved');
                 this.onSaved(result);
             } catch (error) {
+                if (this.destroyed || isAbortError(error)) return;
                 this.showError(error.message);
             } finally {
-                setButtonBusy(this.submitButton, false);
+                if (!this.destroyed) setButtonBusy(this.submitButton, false);
             }
         }
+
+        destroy() {
+            if (this.destroyed) return;
+            this.destroyed = true;
+            window.clearTimeout(this.focusTimer);
+            this.controller.abort();
+            if (this.form) this.form.removeEventListener('submit', this._handleSubmit);
+            if (this.dialog) {
+                this.dialog.removeEventListener('close', this._handleClose);
+                if (this.dialog.open) this.dialog.close('cancel');
+            }
+        }
+    }
+
+    function registerPage(name, lifecycle) {
+        if (!name || !lifecycle || typeof lifecycle.mount !== 'function') return;
+        pageRegistry.set(name, {
+            mount: lifecycle.mount,
+            unmount: typeof lifecycle.unmount === 'function' ? lifecycle.unmount : () => {},
+        });
+    }
+
+    function unmountCurrentPage() {
+        if (!activePage) return;
+        const current = activePage;
+        activePage = null;
+        try {
+            current.lifecycle.unmount();
+        } catch (error) {
+            console.error('页面卸载失败', error);
+        }
+    }
+
+    function mountPage(root = document.querySelector('.main-panel')) {
+        if (!root) return;
+        unmountCurrentPage();
+        const name =
+            root.dataset.page ||
+            (document.body && document.body.dataset.page) ||
+            pageNameForUrl(new URL(window.location.href));
+        const lifecycle = pageRegistry.get(name);
+        if (!lifecycle) return;
+        activePage = { name, lifecycle };
+        try {
+            lifecycle.mount(root);
+        } catch (error) {
+            console.error('页面初始化失败', error);
+            toast('页面初始化失败，请刷新重试', 'error');
+        }
+    }
+
+    function normalizedPath(url) {
+        const path = url.pathname.replace(/\/+$/, '');
+        return path || '/';
+    }
+
+    function isAuthUrl(url) {
+        const path = normalizedPath(url);
+        return path === '/auth' || path.startsWith('/auth/');
+    }
+
+    function isDownloadUrl(url) {
+        const path = normalizedPath(url);
+        return path === '/logs/download' || path.startsWith('/logs/download/');
+    }
+
+    function pageNameForUrl(url) {
+        const path = normalizedPath(url);
+        if (path === '/') return 'monitor';
+        if (path === '/files' || path.startsWith('/files/')) return 'files';
+        if (path === '/logs') return 'logs';
+        return null;
+    }
+
+    function isPjaxPageUrl(url) {
+        if (!url || url.origin !== window.location.origin) return false;
+        if (isAuthUrl(url) || isDownloadUrl(url)) return false;
+        return pageNameForUrl(url) !== null;
+    }
+
+    function currentPageName() {
+        const main = document.querySelector('.main-panel');
+        if (main && main.dataset.page) return main.dataset.page;
+        if (document.body && document.body.dataset.page) return document.body.dataset.page;
+        return pageNameForUrl(new URL(window.location.href));
+    }
+
+    function isEligibleLink(link, event = null) {
+        if (!link || typeof link.getAttribute !== 'function') return false;
+        if (event) {
+            if (event.defaultPrevented) return false;
+            if (event.button !== undefined && event.button !== 0) return false;
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+        }
+
+        const rawHref = link.getAttribute('href');
+        if (!rawHref || rawHref.startsWith('#')) return false;
+        if (link.hasAttribute('download') || link.hasAttribute('data-no-pjax')) return false;
+        if (link.hasAttribute('target') && String(link.target || '').trim() !== '') return false;
+
+        let url;
+        try {
+            url = new URL(link.href || rawHref, window.location.href);
+        } catch (error) {
+            return false;
+        }
+        if (!isPjaxPageUrl(url)) return false;
+        if (
+            url.hash &&
+            url.pathname === window.location.pathname &&
+            url.search === window.location.search
+        ) {
+            return false;
+        }
+        return true;
+    }
+
+    function closeMobileSidebar() {
+        const sidebar = document.querySelector('.sidebar');
+        if (!sidebar) return;
+        sidebar.classList.remove('is-open');
+        document.body.classList.remove('sidebar-open');
+        const toggle = document.querySelector('[data-sidebar-toggle]');
+        if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    }
+
+    function closePageDialogs() {
+        document.querySelectorAll('dialog[open]').forEach((dialog) => {
+            if (dialog.id === 'app-confirm' || dialog.closest('.main-panel')) {
+                dialog.close('cancel');
+            }
+        });
+    }
+
+    function saveScrollPosition() {
+        try {
+            history.replaceState(
+                { ...(history.state || {}), pjaxScroll: window.scrollY },
+                '',
+                window.location.href,
+            );
+        } catch (error) {
+            // History state is optional; navigation continues without it.
+        }
+    }
+
+    function scrollToTarget(url) {
+        if (url.hash) {
+            try {
+                const target = document.getElementById(decodeURIComponent(url.hash.slice(1)));
+                if (target) {
+                    target.scrollIntoView({ block: 'start' });
+                    return;
+                }
+            } catch (error) {
+                // Fall back to the top when a fragment cannot be decoded.
+            }
+        }
+        window.scrollTo(0, 0);
+    }
+
+    function startProgress() {
+        progressElement = document.getElementById('pjax-progress');
+        window.clearTimeout(progressTimer);
+        progressTimer = window.setTimeout(() => {
+            if (!navigationController) return;
+            if (progressElement) {
+                progressElement.classList.add('is-loading');
+                progressElement.setAttribute('aria-hidden', 'false');
+            }
+            busyElement = document.querySelector('.main-panel');
+            if (busyElement) busyElement.setAttribute('aria-busy', 'true');
+        }, PJAX_PROGRESS_DELAY);
+    }
+
+    function stopProgress() {
+        window.clearTimeout(progressTimer);
+        progressTimer = null;
+        if (progressElement) {
+            progressElement.classList.remove('is-loading');
+            progressElement.setAttribute('aria-hidden', 'true');
+        }
+        if (busyElement) busyElement.removeAttribute('aria-busy');
+        busyElement = null;
+    }
+
+    class NavigationError extends Error {
+        constructor(message, status) {
+            super(message);
+            this.name = 'NavigationError';
+            this.status = status;
+        }
+    }
+
+    function navigationErrorMessage(status) {
+        if (status === 404) return '目标页面不存在（404）';
+        if (status === 502) return '上游存储服务请求失败（502），请稍后重试';
+        if (status === 504) return '上游存储服务响应超时（504），请稍后重试';
+        if (status === 401) return '登录已过期，请重新登录';
+        if (status >= 500) return `服务器暂时不可用（${status}），请稍后重试`;
+        return `页面加载失败（HTTP ${status}），请稍后重试`;
+    }
+
+    function syncSidebarForUrl(url, immediate = false) {
+        const name = pageNameForUrl(url);
+        if (name && sidebarController) sidebarController.setActive(name, immediate);
+    }
+
+    async function navigate(url, options = {}) {
+        const {
+            pushHistory = true,
+            force = false,
+            scrollY = null,
+            optimisticPage = null,
+            previousPage = null,
+        } = options;
+
+        let targetUrl;
+        try {
+            targetUrl = new URL(url, window.location.href);
+        } catch (error) {
+            window.location.assign(url);
+            return false;
+        }
+
+        if (!pjaxEnabled) {
+            window.location.assign(targetUrl.href);
+            return false;
+        }
+        if (!isPjaxPageUrl(targetUrl)) {
+            window.location.assign(targetUrl.href);
+            return false;
+        }
+        if (!force && targetUrl.href === window.location.href) return true;
+
+        const sequence = ++navigationSequence;
+        if (navigationController) navigationController.abort();
+        const controller = new AbortController();
+        navigationController = controller;
+        startProgress();
+
+        try {
+            const response = await fetch(targetUrl.href, {
+                credentials: 'same-origin',
+                headers: { Accept: 'text/html,application/xhtml+xml' },
+                cache: 'no-store',
+                signal: controller.signal,
+            });
+            if (sequence !== navigationSequence) return false;
+
+            let finalUrl;
+            try {
+                finalUrl = new URL(response.url || targetUrl.href, window.location.href);
+            } catch (error) {
+                finalUrl = targetUrl;
+            }
+            if (
+                !finalUrl.hash &&
+                targetUrl.hash &&
+                finalUrl.search === targetUrl.search &&
+                finalUrl.pathname.replace(/\/+$/, '') ===
+                    targetUrl.pathname.replace(/\/+$/, '')
+            ) {
+                finalUrl.hash = targetUrl.hash;
+            }
+            const redirectedToLogin = response.redirected && isAuthUrl(finalUrl);
+            if (redirectedToLogin || isAuthUrl(finalUrl)) {
+                window.location.assign(finalUrl.href);
+                return false;
+            }
+            if (response.status === 401) {
+                window.location.assign('/auth/login/');
+                return false;
+            }
+            if (!isPjaxPageUrl(finalUrl)) {
+                window.location.assign(finalUrl.href);
+                return false;
+            }
+            if (!response.ok) {
+                throw new NavigationError(
+                    navigationErrorMessage(response.status),
+                    response.status,
+                );
+            }
+
+            const contentType = response.headers.get('content-type') || '';
+            if (!contentType.includes('text/html')) {
+                window.location.assign(finalUrl.href);
+                return false;
+            }
+
+            const html = await response.text();
+            if (sequence !== navigationSequence) return false;
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const newMain =
+                doc.querySelector('.main-panel[data-page]') || doc.querySelector('.main-panel');
+            if (!newMain || doc.querySelector('.app-frame--auth')) {
+                window.location.assign(finalUrl.href);
+                return false;
+            }
+
+            const currentMain = document.querySelector('.main-panel');
+            if (!currentMain) {
+                window.location.assign(finalUrl.href);
+                return false;
+            }
+
+            if (pushHistory && finalUrl.href !== window.location.href) {
+                saveScrollPosition();
+                history.pushState({ pjaxScroll: 0 }, '', finalUrl.href);
+            } else if (!pushHistory && finalUrl.href !== window.location.href) {
+                history.replaceState(
+                    { ...(history.state || {}), pjaxScroll: scrollY ?? window.scrollY },
+                    '',
+                    finalUrl.href,
+                );
+            }
+
+            unmountCurrentPage();
+            closePageDialogs();
+            const importedMain = document.importNode(newMain, true);
+            currentMain.replaceWith(importedMain);
+            document.title = doc.title || document.title;
+            document.body.dataset.page =
+                importedMain.dataset.page || pageNameForUrl(finalUrl) || '';
+            syncSidebarForUrl(finalUrl, false);
+            mountPage(importedMain);
+            renderedUrl = finalUrl;
+
+            if (scrollY !== null) window.scrollTo(0, scrollY);
+            else scrollToTarget(finalUrl);
+            return true;
+        } catch (error) {
+            if (isAbortError(error) || sequence !== navigationSequence) return false;
+            if (optimisticPage && previousPage && sidebarController) {
+                sidebarController.setActive(previousPage, true);
+            }
+            const message =
+                error instanceof NavigationError
+                    ? error.message
+                    : '网络连接失败，请稍后重试';
+            toast(message, 'error');
+            return false;
+        } finally {
+            if (sequence === navigationSequence) {
+                navigationController = null;
+                stopProgress();
+            }
+        }
+    }
+
+    function handlePjaxClick(event) {
+        if (!pjaxEnabled || event.defaultPrevented) return;
+        const target =
+            event.target && typeof event.target.closest === 'function' ? event.target : null;
+        const link = target ? target.closest('a[href]') : null;
+        if (!isEligibleLink(link, event)) return;
+
+        const url = new URL(link.href, window.location.href);
+        const previousPage = currentPageName();
+        const targetPage = pageNameForUrl(url);
+        if (targetPage && sidebarController) {
+            sidebarController.setActive(targetPage, false);
+        }
+        closeMobileSidebar();
+        if (url.href === window.location.href) {
+            event.preventDefault();
+            return;
+        }
+
+        event.preventDefault();
+        navigate(url.href, {
+            pushHistory: true,
+            optimisticPage: targetPage,
+            previousPage,
+        });
+    }
+
+    function handlePopState(event) {
+        if (!pjaxEnabled) return;
+        const currentUrl = new URL(window.location.href);
+        if (
+            renderedUrl &&
+            currentUrl.origin === renderedUrl.origin &&
+            currentUrl.pathname === renderedUrl.pathname &&
+            currentUrl.search === renderedUrl.search
+        ) {
+            renderedUrl = currentUrl;
+            scrollToTarget(currentUrl);
+            return;
+        }
+        const scrollY =
+            event.state && typeof event.state.pjaxScroll === 'number'
+                ? event.state.pjaxScroll
+                : 0;
+        navigate(window.location.href, {
+            pushHistory: false,
+            force: true,
+            scrollY,
+        });
+    }
+
+    function initPjax() {
+        if (pjaxEnabled) return;
+        pjaxEnabled = true;
+        if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+        document.addEventListener('click', handlePjaxClick);
+        window.addEventListener('popstate', handlePopState);
+    }
+
+    function reloadCurrentPage() {
+        if (!pjaxEnabled) {
+            window.location.reload();
+            return Promise.resolve(false);
+        }
+        return navigate(window.location.href, {
+            pushHistory: false,
+            force: true,
+            scrollY: window.scrollY,
+        });
+    }
+
+    function initShell() {
+        if (shellInitialized) return;
+        shellInitialized = true;
+        initDialogs();
+        sidebarController = initSidebarNotch();
+        renderedUrl = new URL(window.location.href);
+        if (
+            document.body &&
+            !document.body.classList.contains('auth-page') &&
+            !document.querySelector('.app-frame--auth')
+        ) {
+            initPjax();
+        }
+        mountPage();
     }
 
     window.App = {
@@ -340,10 +1029,20 @@
         setButtonBusy,
         FolderDialog,
         createIcon,
+        createTablePagination,
+        registerPage,
+        reloadCurrentPage,
+        pjax: {
+            navigate,
+            isEligibleLink,
+            isPjaxPageUrl,
+            isAuthUrl,
+            isDownloadUrl,
+            pageNameForUrl,
+            mountPage,
+            unmountPage: unmountCurrentPage,
+        },
     };
 
-    document.addEventListener('DOMContentLoaded', () => {
-        initSidebarNotch();
-        initDialogs();
-    });
+    document.addEventListener('DOMContentLoaded', initShell);
 })();

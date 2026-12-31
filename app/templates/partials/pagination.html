@@ -1,0 +1,21 @@
+{% macro table_pagination(prefix, page_sizes, default_size=10) %}
+<div class="table-pagination" id="{{ prefix }}-pagination" data-pagination hidden>
+    <label class="pagination-size">
+        <span>每页</span>
+        <select id="{{ prefix }}-page-size" data-page-size aria-label="每页显示数量">
+            {% for value, label in page_sizes %}
+            <option value="{{ value }}" {% if value|string == default_size|string %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <p class="pagination-summary" id="{{ prefix }}-pagination-summary" data-pagination-summary aria-live="polite">
+        第 1 / 1 页 · 共 0 条
+    </p>
+    <nav class="pagination-controls" aria-label="表格分页">
+        <button type="button" class="pagination-button" data-page-action="first" aria-label="首页" title="首页">«</button>
+        <button type="button" class="pagination-button" data-page-action="prev" aria-label="上一页" title="上一页">‹</button>
+        <button type="button" class="pagination-button" data-page-action="next" aria-label="下一页" title="下一页">›</button>
+        <button type="button" class="pagination-button" data-page-action="last" aria-label="末页" title="末页">»</button>
+    </nav>
+</div>
+{% endmacro %}

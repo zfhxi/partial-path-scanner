@@ -2,6 +2,10 @@ from gevent import monkey
 
 monkey.patch_all()
 
+import grpc.experimental.gevent as grpc_gevent
+
+grpc_gevent.init_gevent()
+
 from gevent import pywsgi
 from app import app, FLASK_DEBUG
 

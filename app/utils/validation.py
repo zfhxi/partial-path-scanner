@@ -22,6 +22,15 @@ def _folder(payload, key='folder'):
     return value
 
 
+def _alias(payload):
+    value = payload.get('alias', '')
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ValidationError('alias 必须是字符串')
+    return value.strip()
+
+
 def _enabled(payload, default=True):
     value = payload.get('enabled', default)
     try:
@@ -86,6 +95,7 @@ def validate_folder_payload(payload, *, include_new_folder=False):
     interval, interval_seconds = _interval(payload)
     result = {
         'folder': folder,
+        'alias': _alias(payload),
         'enabled': _enabled(payload),
         'interval': interval,
         'interval_seconds': interval_seconds,

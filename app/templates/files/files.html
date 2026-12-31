@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "partials/dialogs.html" import folder_dialog, mtime_dialog %}
+{% from "partials/pagination.html" import table_pagination %}
 
 {% block title %}目录浏览{% endblock %}
 {% block page_id %}files{% endblock %}
@@ -11,11 +12,10 @@
 {% endblock %}
 
 {% block content %}
-<header class="page-header">
+<header class="page-header page-header--compact">
     <div>
         <p class="eyebrow">Storage Explorer</p>
         <h1 class="page-title">目录浏览</h1>
-        <p class="page-subtitle">查看云端目录与 mtime 缓存状态，并直接提交扫描、监控或缓存任务。</p>
     </div>
     <div class="page-actions">
         <button type="button" class="btn btn-secondary" id="refresh-files">
@@ -42,34 +42,31 @@
 </nav>
 
 <section class="stats-grid" aria-label="目录概览">
-    <article class="stat-card">
-        <span class="stat-card__icon stat-card__icon--emerald">
+    <article class="stat-card" title="当前层级的子目录数量">
+        <span class="stat-card__icon stat-card__icon--emerald" aria-hidden="true">
             <svg class="icon"><use href="#icon-folder"></use></svg>
         </span>
         <div>
             <p>子目录</p>
             <strong>{{ counts[0] }}</strong>
-            <small>当前层级</small>
         </div>
     </article>
-    <article class="stat-card">
-        <span class="stat-card__icon stat-card__icon--mint">
+    <article class="stat-card" title="当前层级的文件数量">
+        <span class="stat-card__icon stat-card__icon--mint" aria-hidden="true">
             <svg class="icon"><use href="#icon-file"></use></svg>
         </span>
         <div>
             <p>文件</p>
             <strong>{{ counts[1] }}</strong>
-            <small>当前层级</small>
         </div>
     </article>
-    <article class="stat-card">
-        <span class="stat-card__icon stat-card__icon--sand">
+    <article class="stat-card" title="当前层级的全部条目数量">
+        <span class="stat-card__icon stat-card__icon--sand" aria-hidden="true">
             <svg class="icon"><use href="#icon-layers"></use></svg>
         </span>
         <div>
             <p>总计</p>
             <strong>{{ counts[2] }}</strong>
-            <small>全部条目</small>
         </div>
     </article>
 </section>
@@ -87,23 +84,32 @@
     </div>
 
     <div class="table-wrap">
-        <table class="data-table">
+        <table class="data-table data-table--files">
+            <colgroup>
+                <col class="col-index">
+                <col class="col-name">
+                <col class="col-mtime">
+                <col class="col-dbtime">
+                <col class="col-status">
+                <col class="col-actions">
+            </colgroup>
             <thead>
                 <tr>
-                    <th>名称</th>
-                    <th>修改时间</th>
-                    <th>缓存 mtime</th>
-                    <th>状态</th>
+                    <th class="cell-index">序号</th>
+                    <th class="cell-name">名称</th>
+                    <th class="cell-mtime">修改时间</th>
+                    <th class="cell-dbtime">缓存 mtime</th>
+                    <th class="cell-status">状态</th>
                     <th class="cell-actions">操作</th>
                 </tr>
             </thead>
-            <tbody id="file-table-body">
+            <tbody id="file-table-body" data-pagination-pending>
                 {% for file_meta in files %}
                 <tr class="file-row" data-path="{{ file_meta.path }}" data-name="{{ file_meta.name }}"
                     data-isdir="{{ 'true' if file_meta.isdir else 'false' }}">
-                    <td>
+                    <td class="cell-index mono-cell">{{ file_meta.sort_index }}</td>
+                    <td class="cell-name">
                         <div class="name-cell">
-                            <span class="sort-index">{{ file_meta.sort_index }}</span>
                             <span class="file-icon {{ 'file-icon--folder' if file_meta.isdir else 'file-icon--file' }}">
                                 <svg class="icon"><use href="{{ '#icon-folder' if file_meta.isdir else '#icon-file' }}"></use></svg>
                             </span>
@@ -114,13 +120,13 @@
                             {% endif %}
                         </div>
                     </td>
-                    <td class="mono-cell">{{ file_meta.mtime }}</td>
-                    <td class="mono-cell">{{ file_meta.dbtime }}</td>
-                    <td>
-                        {% if not file_meta.need_update %}
-                        <span class="badge badge--success"><i></i>已同步</span>
-                        {% elif file_meta.dbtime == '-' %}
+                    <td class="mono-cell cell-mtime" title="{{ file_meta.mtime_title }}">{{ file_meta.mtime }}</td>
+                    <td class="mono-cell cell-dbtime" title="{{ file_meta.dbtime_title }}">{{ file_meta.dbtime }}</td>
+                    <td class="cell-status">
+                        {% if file_meta.dbtime == '-' %}
                         <span class="badge badge--muted"><i></i>未缓存</span>
+                        {% elif not file_meta.need_update %}
+                        <span class="badge badge--success"><i></i>已同步</span>
                         {% else %}
                         <span class="badge badge--warning"><i></i>待扫描</span>
                         {% endif %}
@@ -155,6 +161,12 @@
         </table>
     </div>
 
+    {{ table_pagination(
+        'file',
+        [('10', '10'), ('50', '50'), ('100', '100'), ('all', '全部')],
+        default_size=10
+    ) }}
+
     <div class="empty-state" id="file-empty" {% if files %}hidden{% endif %}>
         <span class="empty-state__icon">
             <svg class="icon"><use href="#icon-folder"></use></svg>
@@ -166,8 +178,4 @@
 
 {{ folder_dialog('files', scheduler_default_interval) }}
 {{ mtime_dialog('files') }}
-{% endblock %}
-
-{% block javascript %}
-<script src="{{ url_for('static', filename='js/files.js') }}"></script>
 {% endblock %}

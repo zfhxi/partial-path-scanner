@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "partials/dialogs.html" import folder_dialog %}
+{% from "partials/pagination.html" import table_pagination %}
 
 {% block title %}定时监控{% endblock %}
 {% block page_id %}monitor{% endblock %}
@@ -11,11 +12,10 @@
 {% endblock %}
 
 {% block content %}
-<header class="page-header">
+<header class="page-header page-header--compact">
     <div>
         <p class="eyebrow">Directory Monitor</p>
         <h1 class="page-title">定时监控</h1>
-        <p class="page-subtitle">维护需要周期性检查的目录，让 mtime 变化只触发必要的局部扫描。</p>
     </div>
     <div class="page-actions">
         <button type="button" class="btn btn-secondary" id="refresh-folders">
@@ -32,34 +32,31 @@
 {% include "message.html" %}
 
 <section class="stats-grid" aria-label="监控概览">
-    <article class="stat-card">
-        <span class="stat-card__icon stat-card__icon--emerald">
+    <article class="stat-card" title="已保存的目录规则">
+        <span class="stat-card__icon stat-card__icon--emerald" aria-hidden="true">
             <svg class="icon"><use href="#icon-layers"></use></svg>
         </span>
         <div>
             <p>监控目录</p>
             <strong id="stat-total">—</strong>
-            <small>已保存的目录规则</small>
         </div>
     </article>
-    <article class="stat-card">
-        <span class="stat-card__icon stat-card__icon--mint">
+    <article class="stat-card" title="已创建定时任务">
+        <span class="stat-card__icon stat-card__icon--mint" aria-hidden="true">
             <svg class="icon"><use href="#icon-activity"></use></svg>
         </span>
         <div>
             <p>运行中</p>
             <strong id="stat-enabled">—</strong>
-            <small>已创建定时任务</small>
         </div>
     </article>
-    <article class="stat-card">
-        <span class="stat-card__icon stat-card__icon--sand">
+    <article class="stat-card" title="保留配置但不执行">
+        <span class="stat-card__icon stat-card__icon--sand" aria-hidden="true">
             <svg class="icon"><use href="#icon-pause"></use></svg>
         </span>
         <div>
             <p>已暂停</p>
             <strong id="stat-disabled">—</strong>
-            <small>保留配置但不执行</small>
         </div>
     </article>
 </section>
@@ -77,15 +74,24 @@
     </div>
 
     <div class="table-wrap">
-        <table class="data-table">
+        <table class="data-table data-table--monitor">
+            <colgroup>
+                <col class="col-status">
+                <col class="col-folder">
+                <col class="col-interval">
+                <col class="col-offset">
+                <col class="col-blacklist">
+                <col class="col-next-run">
+                <col class="col-actions">
+            </colgroup>
             <thead>
                 <tr>
                     <th class="cell-status">状态</th>
-                    <th>监控目录</th>
-                    <th>间隔</th>
-                    <th>偏移</th>
-                    <th>黑名单</th>
-                    <th>下次运行</th>
+                    <th class="cell-folder">监控目录</th>
+                    <th class="cell-interval">间隔</th>
+                    <th class="cell-offset">偏移</th>
+                    <th class="cell-blacklist">黑名单</th>
+                    <th class="cell-next-run">下次运行</th>
                     <th class="cell-actions">操作</th>
                 </tr>
             </thead>
@@ -102,6 +108,12 @@
         </table>
     </div>
 
+    {{ table_pagination(
+        'folder',
+        [('10', '10'), ('20', '20'), ('50', '50'), ('all', '全部')],
+        default_size=10
+    ) }}
+
     <div class="empty-state" id="folder-empty" hidden>
         <span class="empty-state__icon">
             <svg class="icon"><use href="#icon-folder"></use></svg>
@@ -116,8 +128,4 @@
 </section>
 
 {{ folder_dialog('monitor', scheduler_default_interval) }}
-{% endblock %}
-
-{% block javascript %}
-<script src="{{ url_for('static', filename='js/monitor.js') }}"></script>
 {% endblock %}

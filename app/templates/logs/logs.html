@@ -17,12 +17,14 @@
         <p class="page-subtitle">实时查看扫描、mtime 更新与 Webhook 处理记录，支持筛选和自动滚动。</p>
     </div>
     <div class="page-actions">
-        <a class="btn btn-secondary" href="{{ url_for('logs.logs_download') }}">
+        <a class="btn btn-secondary" href="{{ url_for('logs.logs_download') }}" data-no-pjax>
             <svg class="icon"><use href="#icon-download"></use></svg>
             下载日志
         </a>
     </div>
 </header>
+
+{% include "message.html" %}
 
 <section class="panel-card log-card">
     <div class="log-toolbar">
@@ -65,8 +67,4 @@
         </div>
     </div>
 </section>
-{% endblock %}
-
-{% block javascript %}
-<script src="{{ url_for('static', filename='js/logs.js') }}"></script>
 {% endblock %}

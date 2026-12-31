@@ -13,11 +13,12 @@
     {% include 'icons.html' %}
     <div class="app-frame {% block shell_class %}{% endblock %}">
         {% block sidebar %}{% endblock %}
-        <main class="main-panel">
+        <main class="main-panel" data-page="{{ self.page_id() }}">
             {% block content %}{% endblock %}
         </main>
     </div>
 
+    <div class="pjax-progress" id="pjax-progress" aria-hidden="true"></div>
     <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
 
     <dialog class="app-dialog app-dialog--confirm" id="app-confirm">
@@ -40,7 +41,9 @@
     </dialog>
 
     <script src="{{ url_for('static', filename='js/app.js') }}"></script>
-    {% block javascript %}{% endblock %}
+    <script src="{{ url_for('static', filename='js/monitor.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/files.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/logs.js') }}"></script>
 </body>
 
 </html>
