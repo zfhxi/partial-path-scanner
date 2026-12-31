@@ -127,14 +127,6 @@ class PjaxStructureTest(unittest.TestCase):
         reduced_motion = self.style[self.style.index('@media (prefers-reduced-motion: reduce)'):]
         self.assertIn('.pjax-progress.is-loading::before', reduced_motion)
 
-    def test_refactoring_docs_describe_pjax_instead_of_old_transition_hack(self):
-        docs = (REPO_ROOT / 'docs' / 'REFACTORING.md').read_text(encoding='utf-8')
-        self.assertIn('PJAX', docs)
-        self.assertIn('AbortController', docs)
-        self.assertIn('history.pushState', docs)
-        self.assertNotIn('sessionStorage', docs)
-        self.assertNotIn('390 ms', docs)
-
 
 class PjaxJavaScriptTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')

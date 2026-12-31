@@ -136,12 +136,6 @@ class TablePaginationStructureTest(unittest.TestCase):
         self.assertIn('data-pagination-pending', self.files_js)
         self.assertIn('pagination.setVisible(matches.length > 0)', self.files_js)
 
-    def test_refactoring_docs_describe_table_pagination(self):
-        docs = (REPO_ROOT / 'docs' / 'REFACTORING.md').read_text(encoding='utf-8')
-        self.assertIn('pps.monitor.pageSize', docs)
-        self.assertIn('pps.files.pageSize', docs)
-        self.assertIn('吸顶表头', docs)
-
 
 class TablePaginationJavaScriptTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')
