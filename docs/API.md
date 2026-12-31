@@ -577,7 +577,8 @@ GET /settings/config/
     "config_writable": true,
     "config_path": "/config/config.yaml",
     "loaded_version": "64位SHA-256",
-    "disk_version": "64位SHA-256"
+    "disk_version": "64位SHA-256",
+    "service_status_text": "CloudDrive2·EmbyStrm"
   }
 }
 ```
@@ -587,6 +588,11 @@ GET /settings/config/
   `LOG_MAX_DB_MB`。
 - `env_readonly` 固定列出 `FLASK_DEBUG`、`UPDATE_MTIME_ON_STARTUP`、`UPDATE_MTIME_OF_ALL`、
   `RATELIMIT_STORAGE_URI`；URI 内的用户名和密码会脱敏。
+- `service_status_text` 是侧边栏服务状态摘要，按**当前运行态**生成：存储提供者固定映射为
+  `CloudDrive2` / `OpenList`，媒体服务按 `Plex`、`Emby`、`EmbyStrm` 顺序用 `&` 连接，
+  再以 `·` 与存储提供者拼接，例如 `OpenList·Plex&Emby&EmbyStrm`；全部未启用时为
+  `CloudDrive2·未启用媒体服务`。媒体服务保存后热生效并立即更新；`storage_providers.provider`
+  属于重启生效项，重启前继续显示当前运行中的提供者。
 
 ### 测试连接与媒体服务连通性
 
@@ -729,14 +735,16 @@ Content-Type: application/json
     "pending_restart_fields": ["flask.port"],
     "backup_created": { "name": "auto-save-20261231-120000.yaml", "kind": "auto" },
     "warnings": ["日志设置在 Web 进程即时生效，但 Celery worker 需重启后才能同步。"],
-    "config_snapshot": {}
+    "config_snapshot": {},
+    "service_status_text": "CloudDrive2·Plex&Emby&EmbyStrm"
   }
 }
 ```
 
 `requires_restart` 表示本次操作是否改动了 B 类字段；`pending_restart` 表示操作完成后全局是否
 仍有待重启项。`config_snapshot` 是写入后的完整配置映射（含默认值、未知键，8 个敏感字段固定
-为 `""`），可直接替换页面当前配置缓存。
+为 `""`），可直接替换页面当前配置缓存；`service_status_text` 与 `config_snapshot` 同级，
+表示本次操作热应用后的实际运行态摘要。
 
 校验失败返回 HTTP `400`：
 
@@ -788,7 +796,7 @@ Content-Type: application/json
 
 `preview: false` 会先创建 `auto-reset-defaults-*.yaml` 再应用。响应包含 `changes`，以及上节
 保存响应中的 `applied_hot`、`requires_restart`、`pending_restart`、`pending_restart_fields`、
-`backup_created`、`warnings`、`config_snapshot`。
+`backup_created`、`warnings`、`config_snapshot`、`service_status_text`。
 
 ### 备份列表
 
@@ -863,6 +871,9 @@ POST /settings/backups/<name>/restore/
 ```json
 { "restored_from": "manual-20261231-120500.yaml" }
 ```
+
+因此回滚响应同样包含按热应用结果计算的 `service_status_text`；若回滚修改了存储提供者，
+仍需重启容器后该摘要中的提供者才会切换。
 
 ### 删除备份
 

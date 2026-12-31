@@ -6,6 +6,7 @@ from tests.support import REPO_ROOT
 
 STYLE_PATH = REPO_ROOT / 'app' / 'static' / 'css' / 'style.css'
 SIDEBAR_TEMPLATE_PATH = REPO_ROOT / 'app' / 'templates' / 'sidebar.html'
+APP_INIT_PATH = REPO_ROOT / 'app' / '__init__.py'
 
 
 def _rule_blocks(css, selector):
@@ -126,6 +127,27 @@ class SidebarStylesTest(unittest.TestCase):
             template = (REPO_ROOT / relative_path).read_text(encoding='utf-8')
             self.assertIn('include "sidebar.html"', template)
             self.assertIn('sidebar_active=', template)
+
+    def test_service_status_is_bound_to_runtime_template_context(self):
+        sidebar_template = SIDEBAR_TEMPLATE_PATH.read_text(encoding='utf-8')
+        app_init = APP_INIT_PATH.read_text(encoding='utf-8')
+        self.assertIn('id="sidebar-service-status"', sidebar_template)
+        self.assertIn('data-service-status', sidebar_template)
+        self.assertIn('title="{{ service_status_text }}"', sidebar_template)
+        self.assertIn('>{{ service_status_text }}</small>', sidebar_template)
+        self.assertNotIn('CloudDrive · Plex / Emby', sidebar_template)
+        self.assertIn('@flask_app.context_processor', app_init)
+        self.assertIn('return service_status_context(flask_app)', app_init)
+
+    def test_service_status_text_has_ellipsis_overflow_protection(self):
+        container = self._single_rule('.service-status div')
+        summary = self._single_rule('.service-status small')
+        self.assertIn('min-width: 0;', container)
+        self.assertIn('overflow: hidden;', container)
+        self.assertIn('min-width: 0;', summary)
+        self.assertIn('overflow: hidden;', summary)
+        self.assertIn('text-overflow: ellipsis;', summary)
+        self.assertIn('white-space: nowrap;', summary)
 
 
 if __name__ == '__main__':

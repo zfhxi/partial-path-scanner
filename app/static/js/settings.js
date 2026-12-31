@@ -23,6 +23,15 @@
         dest: 'STRM 存放路径',
         mount: '本地挂载根路径',
     };
+    const SERVICE_PROVIDER_LABELS = {
+        clouddrive2: 'CloudDrive2',
+        openlist: 'OpenList',
+    };
+    const SERVICE_MEDIA_LABELS = [
+        ['plex', 'Plex'],
+        ['emby', 'Emby'],
+        ['embystrm', 'EmbyStrm'],
+    ];
     const RESTART_POLL_START_DELAY_MS = 1500;
     const RESTART_POLL_INTERVAL_MS = 1000;
     const RESTART_POLL_TIMEOUT_MS = 45000;
@@ -168,6 +177,47 @@
         if (typeof value === 'number') return value !== 0;
         return ['1', 'true', 'yes', 'on', 'enabled'].includes(
             String(value ?? '').trim().toLowerCase(),
+        );
+    }
+
+    function formatServiceStatusSummary(provider, mediaServers) {
+        const rawProvider = String(provider ?? '').trim();
+        let providerLabel = SERVICE_PROVIDER_LABELS[rawProvider.toLowerCase()];
+        if (!providerLabel) {
+            providerLabel = rawProvider
+                ? `${rawProvider[0].toUpperCase()}${rawProvider.slice(1)}`
+                : '未知存储';
+        }
+        const enabledMedia =
+            mediaServers && typeof mediaServers === 'object'
+                ? SERVICE_MEDIA_LABELS.filter(([key]) =>
+                      toBoolean(getPath(mediaServers, `${key}.enabled`)),
+                  ).map(([, label]) => label)
+                : [];
+        const mediaSummary = enabledMedia.length
+            ? enabledMedia.join('&')
+            : '未启用媒体服务';
+        return `${providerLabel}·${mediaSummary}`;
+    }
+
+    function serviceStatusFromData(data) {
+        if (!data || typeof data !== 'object') return '';
+        const direct = String(data.service_status_text ?? '').trim();
+        if (direct) return direct;
+        const config =
+            data.config_snapshot &&
+            typeof data.config_snapshot === 'object' &&
+            !Array.isArray(data.config_snapshot)
+                ? data.config_snapshot
+                : data.config &&
+                    typeof data.config === 'object' &&
+                    !Array.isArray(data.config)
+                  ? data.config
+                  : null;
+        if (!config) return '';
+        return formatServiceStatusSummary(
+            getPath(config, 'storage_providers.provider'),
+            getPath(config, 'media_servers'),
         );
     }
 
@@ -498,6 +548,20 @@
             target.addEventListener(type, handler, options);
             cleanups.push(() => target.removeEventListener(type, handler, options));
         };
+
+        function updateSidebarServiceStatus(data = configData) {
+            const element =
+                document.getElementById('sidebar-service-status') ||
+                document.querySelector('[data-service-status]');
+            if (!element) return;
+            const text =
+                serviceStatusFromData(data) ||
+                serviceStatusFromData(configData);
+            if (!text) return;
+            element.textContent = text;
+            element.setAttribute('title', text);
+            if (element.dataset) element.dataset.serviceStatus = text;
+        }
 
         const querySettingControls = (scope = root) =>
             Array.from(scope.querySelectorAll('input[data-setting], select[data-setting], textarea[data-setting]'));
@@ -1341,6 +1405,7 @@
                             : String(value);
                 }
             });
+            updateSidebarServiceStatus(configData);
             renderRestartState();
         }
 
@@ -1368,6 +1433,7 @@
                 'config_path',
                 'loaded_version',
                 'disk_version',
+                'service_status_text',
             ].forEach((key) => {
                 if (hasOwn(data, key)) configData[key] = data[key];
             });
@@ -1984,6 +2050,7 @@
                 closeDialog(resetDialog, 'confirmed');
                 App.toast(result.message || `${SECTION_LABELS[section]}已恢复默认配置`);
                 if (result.data) showSaveResult(result.data);
+                updateSidebarServiceStatus(result.data);
                 await refreshAfterMutation();
             } catch (error) {
                 if (disposed || isAbortError(error)) return;
@@ -2219,6 +2286,7 @@
                 }
                 App.toast(result.message || `已从 ${name} 恢复配置`);
                 if (result.data) showSaveResult(result.data);
+                updateSidebarServiceStatus(result.data);
                 await refreshAfterMutation();
             } catch (error) {
                 if (disposed || isAbortError(error)) return;

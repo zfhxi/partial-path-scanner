@@ -1,4 +1,5 @@
 import errno
+import re
 import unittest
 from urllib.parse import quote
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from tests.support import REPO_ROOT, install_app_package
 install_app_package()
 
 from app.extensions import login_manager
+from app.utils.config_service import service_status_context
 from app.utils.extra_extensions import StorageTimeoutError, StorageUpstreamError
 from app.views import auth as auth_module
 from app.views import files as files_module
@@ -66,7 +68,14 @@ class PageRouteTest(unittest.TestCase):
         self.app.config.update(
             SECRET_KEY='test',
             SCHEDULER_DEFAULT_INTERVAL='1d',
+            STORAGE_PROVIDER='openlist',
+            MEDIA_SERVERS={
+                'plex': {'enabled': True},
+                'emby': {'enabled': True},
+                'embystrm': {'enabled': True},
+            },
         )
+        self.app.context_processor(lambda: service_status_context(self.app))
         login_manager.init_app(self.app)
         login_manager.login_view = 'auth.login'
         login_manager.user_loader(lambda user_id: FakeUser(user_id))
@@ -106,6 +115,35 @@ class PageRouteTest(unittest.TestCase):
         self.assertIn('href="/?page=logs"', monitor_html)
         self.assertIn('href="/?page=settings&amp;section=general"', monitor_html)
         self.assertIn('data-page="logs"', logs_response.get_data(as_text=True))
+
+    def test_all_workspace_pages_render_runtime_service_status_in_sidebar(self):
+        expected = 'OpenList·Plex&amp;Emby&amp;EmbyStrm'
+        for query in (
+            {},
+            {'page': 'files'},
+            {'page': 'logs'},
+            {'page': 'settings', 'section': 'general'},
+        ):
+            with self.subTest(query=query):
+                if query.get('page') == 'files':
+                    response = self._get_files(
+                        FakeStorage(
+                            attr_map={'/': {'path': '/', 'isDirectory': True}},
+                            list_map={'/': []},
+                        )
+                    )
+                else:
+                    response = self.client.get('/', query_string=query)
+                self.assertEqual(response.status_code, 200)
+                html = response.get_data(as_text=True)
+                self.assertIn('id="sidebar-service-status"', html)
+                self.assertIn(f'title="{expected}"', html)
+                self.assertRegex(
+                    html,
+                    r'id="sidebar-service-status"[^>]*>'
+                    + re.escape(expected)
+                    + r'</small>',
+                )
 
     def test_settings_query_sections_render_complete_authenticated_shell(self):
         for section in ('general', 'scheduler', 'storage', 'media', 'backup'):

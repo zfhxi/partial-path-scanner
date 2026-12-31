@@ -605,7 +605,9 @@ button {
 .service-status div {
     display: flex;
     min-width: 0;
+    flex: 1 1 auto;
     flex-direction: column;
+    overflow: hidden;
 }
 
 .service-status strong {
@@ -614,6 +616,8 @@ button {
 }
 
 .service-status small {
+    min-width: 0;
+    max-width: 100%;
     margin-top: 2px;
     overflow: hidden;
     color: rgba(226, 250, 241, 0.56);

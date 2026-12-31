@@ -86,6 +86,8 @@ class SettingsApiTest(unittest.TestCase):
             LOG_DB_PATH=str(self.root / 'logs.db'),
             SCHEDULER_DEFAULT_INTERVAL='30m',
             FLASK_USERNAME='admin',
+            STORAGE_PROVIDER='clouddrive2',
+            MEDIA_SERVERS=copy.deepcopy(make_api_config()['media_servers']),
         )
         self.login_manager = LoginManager()
         self.login_manager.init_app(self.app)
@@ -910,6 +912,7 @@ class SettingsApiTest(unittest.TestCase):
             'config_path',
             'loaded_version',
             'disk_version',
+            'service_status_text',
         })
         self.assertEqual(body['data']['config']['flask']['password'], '')
         self.assertEqual(body['data']['config']['flask']['secret_key'], '')
@@ -950,6 +953,7 @@ class SettingsApiTest(unittest.TestCase):
                 'backup_created',
                 'warnings',
                 'config_snapshot',
+                'service_status_text',
             },
         )
         self.assertIn(
@@ -964,6 +968,83 @@ class SettingsApiTest(unittest.TestCase):
         self.assertEqual(
             saved_body['data']['config_snapshot']['flask']['password'],
             '',
+        )
+
+    def test_service_status_text_tracks_runtime_hot_save_reset_and_restore(self):
+        client = self._client()
+        initial = client.get('/settings/config/').get_json()['data']
+        self.assertEqual(initial['service_status_text'], 'CloudDrive2·EmbyStrm')
+
+        media_saved = client.put(
+            '/settings/config/',
+            json={
+                'section': 'media',
+                'values': {
+                    'media_servers.plex.enabled': True,
+                    'media_servers.emby.enabled': True,
+                },
+            },
+            headers={'Origin': 'http://localhost'},
+        )
+        self.assertEqual(media_saved.status_code, 200)
+        self.assertEqual(
+            media_saved.get_json()['data']['service_status_text'],
+            'CloudDrive2·Plex&Emby&EmbyStrm',
+        )
+
+        provider_saved = client.put(
+            '/settings/config/',
+            json={
+                'section': 'storage',
+                'values': {'storage_providers.provider': 'openlist'},
+            },
+            headers={'Origin': 'http://localhost'},
+        )
+        self.assertEqual(provider_saved.status_code, 200)
+        self.assertEqual(
+            provider_saved.get_json()['data']['service_status_text'],
+            'CloudDrive2·Plex&Emby&EmbyStrm',
+        )
+
+        self.app.config['STORAGE_PROVIDER'] = 'openlist'
+        restarted = client.get('/settings/config/').get_json()['data']
+        self.assertEqual(
+            restarted['service_status_text'],
+            'OpenList·Plex&Emby&EmbyStrm',
+        )
+
+        backup_name = client.post(
+            '/settings/backups/',
+            json={'note': 'before media reset'},
+            headers={'Origin': 'http://localhost'},
+        ).get_json()['data']['backup']['name']
+        reset = client.post(
+            '/settings/reset-defaults/',
+            json={'section': 'media', 'preview': False},
+            headers={'Origin': 'http://localhost'},
+        )
+        self.assertEqual(reset.status_code, 200)
+        reset_data = reset.get_json()['data']
+        self.assertEqual(
+            reset_data['service_status_text'],
+            'OpenList·EmbyStrm',
+        )
+
+        restored = client.post(
+            f'/settings/backups/{backup_name}/restore/',
+            headers={'Origin': 'http://localhost'},
+        )
+        self.assertEqual(restored.status_code, 200)
+        restored_data = restored.get_json()['data']
+        self.assertEqual(
+            restored_data['service_status_text'],
+            'OpenList·Plex&Emby&EmbyStrm',
+        )
+        self.assertEqual(
+            client.get('/settings/config/').get_json()['data'][
+                'service_status_text'
+            ],
+            'OpenList·Plex&Emby&EmbyStrm',
         )
 
     def test_reset_defaults_preview_and_apply_contract(self):

@@ -11,7 +11,7 @@ from app.utils.logger import configure_logging, get_log_store
 from celery import Celery, Task
 from celery.signals import after_setup_logger, after_setup_task_logger
 from app.config import DevConfig, ProductionConfig
-from app.utils.config_service import ConfigService
+from app.utils.config_service import ConfigService, service_status_context
 
 FLASK_DEBUG = os.getenv('FLASK_DEBUG', '0') == '1'
 if FLASK_DEBUG:
@@ -47,6 +47,10 @@ def create_app():
         flask_app,
         flask_app.config['CONFIG_YAML_PATH'],
     )
+
+    @flask_app.context_processor
+    def inject_service_status():
+        return service_status_context(flask_app)
 
     register_extensions(flask_app)
     register_blueprints(flask_app)

@@ -721,6 +721,7 @@ function makeConfigResponse(overrides = {}) {
             config_path: '/config/config.yaml',
             loaded_version: 'v1',
             disk_version: 'v1',
+            service_status_text: 'CloudDrive2·EmbyStrm',
             ...overrides,
         },
     };
@@ -1311,6 +1312,17 @@ function createSettingsHarness(options = {}) {
     const section = options.section || 'general';
     const dom = createSettingsDom(section);
     const document = createDocument();
+    const sidebarStatus = makeElement(
+        'small',
+        {
+            id: 'sidebar-service-status',
+            'data-service-status': '',
+            title: 'CloudDrive2·EmbyStrm',
+        },
+        [],
+        { textContent: 'CloudDrive2·EmbyStrm' },
+    );
+    document.body.appendChild(sidebarStatus);
     document.body.appendChild(dom.root);
     const calls = [];
     const toasts = [];
@@ -1431,6 +1443,7 @@ function createSettingsHarness(options = {}) {
 
     return {
         dom,
+        sidebarStatus,
         document,
         window,
         App,
@@ -2103,6 +2116,8 @@ async function testDynamicEditorsMediaConflictAndValidation() {
                         },
                         warnings: [],
                         config_snapshot: makeConfigSnapshot(),
+                        service_status_text:
+                            'CloudDrive2·Plex&Emby&EmbyStrm',
                     },
                 });
             }
@@ -2227,6 +2242,14 @@ async function testDynamicEditorsMediaConflictAndValidation() {
     assert.equal(put.body.section, 'media');
     assert.match(harness.dom.saveResult.innerHTML, /热生效/);
     assert.equal(harness.toasts.at(-1).message, '媒体服务配置已保存');
+    assert.equal(
+        harness.sidebarStatus.textContent,
+        'CloudDrive2·Plex&Emby&EmbyStrm',
+    );
+    assert.equal(
+        harness.sidebarStatus.getAttribute('title'),
+        'CloudDrive2·Plex&Emby&EmbyStrm',
+    );
     harness.unmount();
 }
 
@@ -2281,6 +2304,7 @@ function makeBlobResponse(status, payload, options = {}) {
 
 async function testBackupsResetAndExports() {
     let backups = deepClone(makeBackupResponse().data.backups);
+    let currentServiceStatus = 'CloudDrive2·EmbyStrm';
     let resetPreviewCalls = 0;
     let resetApplyCalls = 0;
     let restoreCalls = 0;
@@ -2290,7 +2314,11 @@ async function testBackupsResetAndExports() {
         section: 'backup',
         api(url, options) {
             if (url === '/settings/config/' && options.method !== 'PUT') {
-                return Promise.resolve(makeConfigResponse());
+                return Promise.resolve(
+                    makeConfigResponse({
+                        service_status_text: currentServiceStatus,
+                    }),
+                );
             }
             if (url === '/settings/backups/' && (!options.method || options.method === 'GET')) {
                 return Promise.resolve({
@@ -2339,6 +2367,7 @@ async function testBackupsResetAndExports() {
                     });
                 }
                 resetApplyCalls += 1;
+                currentServiceStatus = 'OpenList·Plex&Emby&EmbyStrm';
                 return Promise.resolve({
                     status: 'success',
                     message: '基础与安全已恢复默认配置',
@@ -2358,6 +2387,7 @@ async function testBackupsResetAndExports() {
                         },
                         warnings: [],
                         config_snapshot: makeConfigSnapshot(),
+                        service_status_text: currentServiceStatus,
                     },
                 });
             }
@@ -2366,6 +2396,7 @@ async function testBackupsResetAndExports() {
                 options.method === 'POST'
             ) {
                 restoreCalls += 1;
+                currentServiceStatus = 'CloudDrive2·EmbyStrm';
                 return Promise.resolve({
                     status: 'success',
                     message: '配置已回滚',
@@ -2385,6 +2416,7 @@ async function testBackupsResetAndExports() {
                         },
                         warnings: [],
                         config_snapshot: makeConfigSnapshot(),
+                        service_status_text: currentServiceStatus,
                     },
                 });
             }
@@ -2421,6 +2453,14 @@ async function testBackupsResetAndExports() {
         '/config/backups',
     );
     assert.equal(root.querySelectorAll('[data-backup-name]').length, 2);
+    assert.equal(
+        harness.sidebarStatus.textContent,
+        'CloudDrive2·EmbyStrm',
+    );
+    assert.equal(
+        harness.sidebarStatus.getAttribute('title'),
+        'CloudDrive2·EmbyStrm',
+    );
     assert.match(
         root.querySelector('[data-pending-fields]').textContent,
         /flask\.port/,
@@ -2465,6 +2505,14 @@ async function testBackupsResetAndExports() {
                 (!call.method || call.method === 'GET'),
         ),
     );
+    assert.equal(
+        harness.sidebarStatus.textContent,
+        'OpenList·Plex&Emby&EmbyStrm',
+    );
+    assert.equal(
+        harness.sidebarStatus.getAttribute('title'),
+        'OpenList·Plex&Emby&EmbyStrm',
+    );
 
     harness.dom.backupNote.value = '调整前手工备份';
     root.querySelector(
@@ -2495,6 +2543,14 @@ async function testBackupsResetAndExports() {
                 call.url === '/settings/backups/manual%202.yaml/restore/',
         ).method,
         'POST',
+    );
+    assert.equal(
+        harness.sidebarStatus.textContent,
+        'CloudDrive2·EmbyStrm',
+    );
+    assert.equal(
+        harness.sidebarStatus.getAttribute('title'),
+        'CloudDrive2·EmbyStrm',
     );
 
     const deleteButton = root.querySelector(
@@ -2585,6 +2641,32 @@ function makeRestartSuccessResponse() {
     );
 }
 
+async function testSidebarServiceStatusFallsBackToConfigSnapshot() {
+    const harness = createSettingsHarness({
+        section: 'general',
+        api(url) {
+            if (url === '/settings/config/') {
+                return Promise.resolve(
+                    makeConfigResponse({ service_status_text: '' }),
+                );
+            }
+            throw new Error(`Unexpected API request: ${url}`);
+        },
+    });
+    harness.mount();
+    await settleAsync();
+
+    assert.equal(
+        harness.sidebarStatus.textContent,
+        'CloudDrive2·Plex&Emby&EmbyStrm',
+    );
+    assert.equal(
+        harness.sidebarStatus.getAttribute('title'),
+        'CloudDrive2·Plex&Emby&EmbyStrm',
+    );
+    harness.unmount();
+}
+
 async function testRestartConfirmationPollingAndRecovery() {
     const timers = createFakeTimers();
     let configPolls = 0;
@@ -2640,6 +2722,7 @@ async function testRestartConfirmationPollingAndRecovery() {
                     pending_restart_fields: [],
                     loaded_version: 'v2',
                     disk_version: 'v2',
+                    service_status_text: 'OpenList·Plex&Emby&EmbyStrm',
                 }),
             );
         }
@@ -2702,6 +2785,14 @@ async function testRestartConfirmationPollingAndRecovery() {
     assert.equal(restartStatus.hidden, true);
     assert.equal(pendingBanner.hidden, true);
     assert.equal(root.querySelector('[data-loaded-version]').textContent, 'v2');
+    assert.equal(
+        harness.sidebarStatus.textContent,
+        'OpenList·Plex&Emby&EmbyStrm',
+    );
+    assert.equal(
+        harness.sidebarStatus.getAttribute('title'),
+        'OpenList·Plex&Emby&EmbyStrm',
+    );
     assert.equal(timers.pendingCount(), 0);
     harness.unmount();
 }
@@ -3122,6 +3213,7 @@ async function main() {
     await testSchedulerHydrationAndTokenEditors();
     await testDynamicEditorsMediaConflictAndValidation();
     await testBackupsResetAndExports();
+    await testSidebarServiceStatusFallsBackToConfigSnapshot();
     await testRestartConfirmationPollingAndRecovery();
     await testRestartRedirectsToLoginWhenSessionExpires();
     await testRestartPollingTimesOutAt45Seconds();

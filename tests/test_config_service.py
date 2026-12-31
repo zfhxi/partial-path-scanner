@@ -20,6 +20,7 @@ from app.utils.config_service import (
     ConfigValidationError,
     ConfigWriteError,
     InvalidBackupNameError,
+    format_service_status_summary,
 )
 from app.utils.extra_extensions import FlaskFileChangeHandlerWrapper
 
@@ -161,6 +162,7 @@ class ConfigServiceTest(unittest.TestCase):
         self.app.config.update(
             CONFIG_YAML_PATH=str(self.config_path),
             LOG_DB_PATH=str(self.root / 'logs.db'),
+            STORAGE_PROVIDER='clouddrive2',
             MEDIA_SERVERS=copy.deepcopy(make_config()['media_servers']),
             DEFAULT_INTERVAL='30m',
             SCHEDULER_DEFAULT_INTERVAL='30m',
@@ -196,6 +198,108 @@ class ConfigServiceTest(unittest.TestCase):
         if not backup_dir.exists():
             return []
         return sorted(path.name for path in backup_dir.glob('auto-*.yaml'))
+
+    def test_service_status_summary_formats_provider_and_enabled_media(self):
+        all_enabled = {
+            'plex': {'enabled': True},
+            'emby': {'enabled': True},
+            'embystrm': {'enabled': True},
+        }
+        only_embystrm = {
+            'plex': {'enabled': False},
+            'emby': {'enabled': False},
+            'embystrm': {'enabled': True},
+        }
+        plex_and_emby = {
+            'plex': {'enabled': True},
+            'emby': {'enabled': 'true'},
+            'embystrm': {'enabled': False},
+        }
+        all_disabled = {
+            'plex': {'enabled': False},
+            'emby': {'enabled': False},
+            'embystrm': {'enabled': False},
+        }
+
+        self.assertEqual(
+            format_service_status_summary('openlist', all_enabled),
+            'OpenList·Plex&Emby&EmbyStrm',
+        )
+        self.assertEqual(
+            format_service_status_summary('clouddrive2', only_embystrm),
+            'CloudDrive2·EmbyStrm',
+        )
+        self.assertEqual(
+            format_service_status_summary('clouddrive2', plex_and_emby),
+            'CloudDrive2·Plex&Emby',
+        )
+        self.assertEqual(
+            format_service_status_summary('clouddrive2', all_disabled),
+            'CloudDrive2·未启用媒体服务',
+        )
+        self.assertEqual(
+            format_service_status_summary(
+                'minio',
+                {'plex': {'enabled': True}},
+            ),
+            'Minio·Plex',
+        )
+        self.assertEqual(
+            format_service_status_summary('', {}),
+            '未知存储·未启用媒体服务',
+        )
+
+    def test_service_status_tracks_hot_media_and_runtime_provider(self):
+        initial = self.service.get_snapshot()
+        self.assertEqual(initial['service_status_text'], 'CloudDrive2·EmbyStrm')
+
+        media_result = self.service.apply_section(
+            'media',
+            {
+                'media_servers.plex.enabled': True,
+                'media_servers.emby.enabled': True,
+            },
+        )
+        self.assertEqual(
+            media_result['service_status_text'],
+            'CloudDrive2·Plex&Emby&EmbyStrm',
+        )
+        self.assertEqual(
+            self.service.get_snapshot()['service_status_text'],
+            'CloudDrive2·Plex&Emby&EmbyStrm',
+        )
+
+        provider_result = self.service.apply_section(
+            'storage',
+            {'storage_providers.provider': 'openlist'},
+        )
+        self.assertEqual(
+            provider_result['service_status_text'],
+            'CloudDrive2·Plex&Emby&EmbyStrm',
+        )
+        self.assertEqual(
+            self.service.get_snapshot()['service_status_text'],
+            'CloudDrive2·Plex&Emby&EmbyStrm',
+        )
+
+        self.app.config['STORAGE_PROVIDER'] = 'openlist'
+        self.assertEqual(
+            self.service.get_snapshot()['service_status_text'],
+            'OpenList·Plex&Emby&EmbyStrm',
+        )
+
+        disabled_result = self.service.apply_section(
+            'media',
+            {
+                'media_servers.plex.enabled': False,
+                'media_servers.emby.enabled': False,
+                'media_servers.embystrm.enabled': False,
+            },
+        )
+        self.assertEqual(
+            disabled_result['service_status_text'],
+            'OpenList·未启用媒体服务',
+        )
 
     def test_snapshot_redacts_secrets_preserves_unknown_and_reports_environment(self):
         with patch.dict(

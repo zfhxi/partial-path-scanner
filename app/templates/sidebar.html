@@ -95,7 +95,8 @@
             <span class="service-status__pulse" aria-hidden="true"></span>
             <div>
                 <strong>服务运行中</strong>
-                <small>CloudDrive · Plex / Emby</small>
+                <small id="sidebar-service-status" data-service-status
+                    title="{{ service_status_text }}">{{ service_status_text }}</small>
             </div>
         </div>
         <a class="sidebar__logout" href="{{ url_for('auth.logout') }}" data-no-pjax>

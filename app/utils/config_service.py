@@ -364,6 +364,15 @@ SUPERVISOR_CONFIG_PATHS = (
     '/etc/supervisord.conf',
     '/etc/supervisor/supervisord.conf',
 )
+SERVICE_PROVIDER_LABELS = {
+    'clouddrive2': 'CloudDrive2',
+    'openlist': 'OpenList',
+}
+SERVICE_MEDIA_LABELS = (
+    ('plex', 'Plex'),
+    ('emby', 'Emby'),
+    ('embystrm', 'EmbyStrm'),
+)
 _MISSING = object()
 
 
@@ -824,6 +833,40 @@ def _as_safe_bool(value):
         return str2bool(value)
     except (TypeError, ValueError):
         return False
+
+
+def format_service_status_summary(provider, media_servers):
+    raw_provider = str(provider or '').strip()
+    provider_label = SERVICE_PROVIDER_LABELS.get(raw_provider.lower())
+    if provider_label is None:
+        provider_label = (
+            f'{raw_provider[0].upper()}{raw_provider[1:]}'
+            if raw_provider
+            else '未知存储'
+        )
+
+    enabled_media = []
+    if isinstance(media_servers, dict):
+        for key, label in SERVICE_MEDIA_LABELS:
+            server = media_servers.get(key)
+            if (
+                isinstance(server, dict)
+                and _as_safe_bool(server.get('enabled', False))
+            ):
+                enabled_media.append(label)
+
+    media_summary = '&'.join(enabled_media) if enabled_media else '未启用媒体服务'
+    return f'{provider_label}·{media_summary}'
+
+
+def service_status_context(app):
+    config = getattr(app, 'config', {}) or {}
+    return {
+        'service_status_text': format_service_status_summary(
+            config.get('STORAGE_PROVIDER'),
+            config.get('MEDIA_SERVERS'),
+        )
+    }
 
 
 def _runtime_warnings(config, *, changed_fields=(), section=None, include_all=False):
@@ -2024,6 +2067,24 @@ class ConfigService:
             for field in SENSITIVE_FIELDS
         }
 
+    def _runtime_service_status_text(self):
+        app_config = getattr(self.app, 'config', {}) if self.app is not None else {}
+        provider = app_config.get('STORAGE_PROVIDER', _MISSING)
+        media_servers = app_config.get('MEDIA_SERVERS', _MISSING)
+        if provider is _MISSING:
+            provider = _get_path(
+                self._startup_config,
+                'storage_providers.provider',
+                '',
+            )
+        if media_servers is _MISSING:
+            media_servers = _get_path(
+                self._startup_config,
+                'media_servers',
+                {},
+            )
+        return format_service_status_summary(provider, media_servers)
+
     def get_snapshot(self):
         with self._lock:
             _, effective, disk_version = self._load_state()
@@ -2039,6 +2100,7 @@ class ConfigService:
                 'config_path': str(self.config_path),
                 'loaded_version': self._loaded_version,
                 'disk_version': disk_version,
+                'service_status_text': self._runtime_service_status_text(),
             }
 
     def test_connection(self, target, values=None, clear_secrets=None):
@@ -2185,6 +2247,7 @@ class ConfigService:
             'backup_created': backup_created,
             'warnings': warnings,
             'config_snapshot': self._sanitized_config(config),
+            'service_status_text': self._runtime_service_status_text(),
         }
         if extra:
             result.update(extra)
