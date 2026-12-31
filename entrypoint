@@ -1,12 +1,10 @@
-#!/bin/bash
+#!/bin/sh
 
-# launch logrotate
 while true; do
     /usr/sbin/logrotate /etc/logrotate.d/partialpathscanner
-    sleep 10m
+    sleep 600
 done &
 
-# copy config file if not exists
 if [ ! -f /app/config/config.yaml ]; then
     cp /app/template/config.yaml /app/config/config.yaml
 fi

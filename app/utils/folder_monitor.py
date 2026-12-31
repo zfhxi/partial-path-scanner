@@ -35,15 +35,12 @@ class ScanningPool(object):
             self.scanners.append(_scanner)
 
     def put(self, mtime, mtime_path, sub_folders):
-        if type(sub_folders) == list:
+        if isinstance(sub_folders, list):
             self.pool.extend(sub_folders)
             self.wait_updating_mtimepaths[mtime_path].extend(sub_folders)
-            # for sub_fd in sub_folders:
-            # self.mtimepath2mtime[sub_fd] = mtime
-        elif type(sub_folders) == str:
+        elif isinstance(sub_folders, str):
             self.pool.append(sub_folders)
             self.wait_updating_mtimepaths[mtime_path].append(sub_folders)
-            # self.mtimepath2mtime[sub_folders] = mtime
         else:
             raise TypeError(f"Invalid path type: {type(sub_folders)}")
         self.mtimepath2mtime[mtime_path] = mtime
@@ -121,14 +118,16 @@ class ScanningPool(object):
 class ScanningPool4DeletedPaths(ScanningPool):
     def __init__(self, servers_cfg, storage_client, db, this_logger=logger):
         super().__init__(servers_cfg, storage_client, db, this_logger)
-        _video_exts = servers_cfg.get('strm', {}).get('video_exts', [])
-        _metadata_exts = servers_cfg.get('strm', {}).get('metadata_exts', [])
-        self.known_file_exts = _video_exts + _metadata_exts
+        strm_cfg = servers_cfg.get('embystrm', {}).get('strm', {})
+        self.known_file_exts = {
+            str(ext).lower()
+            for ext in strm_cfg.get('video_exts', []) + strm_cfg.get('metadata_exts', [])
+        }
 
     def put(self, sub_folders):
-        if type(sub_folders) == list:
+        if isinstance(sub_folders, list):
             self.pool.extend(sub_folders)
-        elif type(sub_folders) == str:
+        elif isinstance(sub_folders, str):
             self.pool.append(sub_folders)
         else:
             raise TypeError(f"Invalid path type: {type(sub_folders)}")
@@ -142,7 +141,7 @@ class ScanningPool4DeletedPaths(ScanningPool):
         # 构建基于目录扫描的队列
         path_based_queue = []
         for _p in queue:
-            ext = os.path.splitext(_p)[1]
+            ext = os.path.splitext(_p)[1].lower()
             # FIXME: 通过splitext来粗略判断是否为文件夹，并不能百分百准确
             if ext == '' or ext not in self.known_file_exts:
                 path_based_queue.append(_p)
@@ -172,7 +171,7 @@ class ScanningPool4DeletedPaths(ScanningPool):
         self.pool.clear()
 
 
-def path_scan_workder(
+def path_scan_worker(
     path,
     find_updated_folders_func,
     scanning_pool,
@@ -196,11 +195,14 @@ def path_scan_workder(
             this_logger.info(f"更新mtime: [{path}]=>{timestamp_to_datetime(new_mtime)}")
 
 
-def fs_walk(storage_client, top: str, blacklist=[], **kwargs):
+def fs_walk(storage_client, top: str, blacklist=None, **kwargs):
+    blacklist = set(blacklist or [])
     for path, dirs, _ in storage_client.walk_attr(top, topdown=True, **kwargs):
         _dirs = [
-            d for d in dirs if not (d['path'] in blacklist or d['name'].startswith('.'))
-        ]  # not valid when topdown=False
+            directory
+            for directory in dirs
+            if not (directory['path'] in blacklist or directory['name'].startswith('.'))
+        ]
         dirs[:] = _dirs
         yield path, [a["name"] for a in dirs]
 
@@ -212,17 +214,19 @@ def find_updated_folders(top, blacklist, storage_client, db):
     updated_folders = []
     subs = storage_client.listdir_attr(top)
     old_mtime = db.get(top)
-    if bool(old_mtime):
-        old_mtime = float(old_mtime)
-        for sub in subs:
-            sub_full_path = sub['path']
-            if sub_full_path in blacklist or sub['name'].startswith("."):
-                continue
-            sub_mtime = float(storage_client.get_mtime(sub_full_path))
-            if sub_mtime > old_mtime:
-                updated_folders.append(sub_full_path)
-                # BUG: 如果新增了folder，此处未将其mtime写入db，当下次遍历目录比对mtime时，会再次扫描该folder。此处摆烂，允许media server再次扫描。
-    if len(updated_folders) == 0 and (storage_client.get_mtime(top) != str(old_mtime)):  # 可能删除了子文件（夹）
+    if old_mtime is None:
+        return [top]
+
+    old_mtime = float(old_mtime)
+    for sub in subs:
+        sub_full_path = sub['path']
+        if sub_full_path in blacklist or sub['name'].startswith("."):
+            continue
+        sub_mtime = float(storage_client.get_mtime(sub_full_path))
+        if sub_mtime > old_mtime:
+            updated_folders.append(sub_full_path)
+    top_mtime = float(storage_client.get_mtime(top))
+    if not updated_folders and top_mtime != old_mtime:
         updated_folders.append(top)
     return updated_folders
 
@@ -259,7 +263,7 @@ def folder_scan(
     scanning_pool = ScanningPool(servers_cfg=servers_cfg, storage_client=storage_client, db=db, this_logger=this_logger)
 
     worker_partial = functools.partial(
-        path_scan_workder,
+        path_scan_worker,
         find_updated_folders_func=find_updated_folders_func,
         scanning_pool=scanning_pool,
         storage_client=storage_client,
@@ -320,6 +324,7 @@ def create_folder_scheduler(
             seconds=interval_secs,
             jitter=jitter_secs,
             args=[folder, blacklist, servers_cfg, storage_client, db, fetch_mtime_only, fetch_all_mode],
+            replace_existing=True,
         )
         logger.info(f"目录[{folder}]的定时任务创建完成！")
     else:
@@ -357,7 +362,7 @@ def manual_scan_deleted_pathlist(path_list, servers_cfg, storage_client, db, thi
     )
     _knwon_file_exts = scanning_pool.known_file_exts
     for p in path_list:
-        ext = os.path.splitext(p)[1]
+        ext = os.path.splitext(p)[1].lower()
         # FIXME: 通过splitext来粗略判断是否为文件夹，并不能百分百准确
         if ext == '' or ext not in _knwon_file_exts:
             db.delete(p)

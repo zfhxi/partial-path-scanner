@@ -1,78 +1,75 @@
 import os
-import time
-from flask import render_template, Blueprint, request, jsonify, send_file, current_app, Response, stream_with_context
+
+from flask import Blueprint, abort, current_app, jsonify, render_template, request, send_file
 from flask_login import login_required
-from app.utils import getLogger
 
-logger = getLogger(__name__)
-logs_bp = Blueprint('logs_bp', __name__, url_prefix='/logs')
+logs_bp = Blueprint('logs', __name__, url_prefix='/logs')
+
+INITIAL_TAIL_BYTES = 512 * 1024
+MAX_READ_BYTES = 1024 * 1024
 
 
-@logs_bp.route('/', methods=['GET', 'POST'])
+def _log_path():
+    return os.path.join(current_app.config['LOG_DIR'], 'app.log')
+
+
+def _read_log(offset_value):
+    path = _log_path()
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return '', 0, True
+
+    reset = offset_value is None
+    try:
+        offset = 0 if reset else max(0, int(offset_value))
+    except (TypeError, ValueError):
+        reset = True
+        offset = 0
+
+    if reset or offset > size:
+        reset = True
+        start = max(0, size - INITIAL_TAIL_BYTES)
+    else:
+        start = offset
+
+    with open(path, 'rb') as log_file:
+        log_file.seek(start)
+        data = log_file.read(MAX_READ_BYTES)
+
+    skipped = 0
+    if reset and start > 0:
+        first_newline = data.find(b'\n')
+        if first_newline >= 0:
+            skipped = first_newline + 1
+            data = data[skipped:]
+
+    if start + skipped + len(data) < size:
+        last_newline = data.rfind(b'\n')
+        if last_newline >= 0:
+            data = data[: last_newline + 1]
+
+    next_offset = start + skipped + len(data)
+    return data.decode('utf-8', errors='replace'), next_offset, reset
+
+
+@logs_bp.route('/', methods=['GET'])
 @login_required
 def logs_index():
-    return render_template('/logs/logs.html')
+    return render_template('logs/logs.html')
 
 
-def _process_line(line):
-    line = line.strip()
-    if 'DEBUG' in line:
-        color = '#00FF00'
-    elif 'INFO' in line:
-        color = '#000'
-    elif 'WARNING' in line:
-        color = '#c1bf78'
-    elif 'ERROR' in line:
-        color = '#FF0000'
-    elif 'CRITICAL' in line:
-        color = '#FF0033'
-    else:
-        color = ''
-    return f'<p class="log-line" style="color:{color}"> {line} </p>'
-
-
-global_line_number = 0
-
-
-@stream_with_context
-def generate():
-    global global_line_number
-    fullname = os.path.join(current_app.config['LOG_DIR'], 'app.log')
-    with open(fullname, 'r') as f:
-        lines = f.readlines()[global_line_number:]
-        for line in lines:
-            global_line_number += 1
-            context = _process_line(line)
-            yield f"data:{context}\n\n"
-            time.sleep(0.1)
-
-
-@logs_bp.route("/get/", methods=['POST', 'GET'])
+@logs_bp.route('/content/', methods=['GET'])
 @login_required
-def logs_get():
-    global global_line_number
-    fullname = os.path.join(current_app.config['LOG_DIR'], 'app.log')
-    if request.method == 'POST':
-        global_line_number = 0
-        context = ''
-        with open(fullname) as f:
-            lines = f.readlines()
-            for line in lines:
-                global_line_number += 1
-                context += _process_line(line) + '\n'
-        return jsonify({"data": context, "position": str(global_line_number)})
-    else:
-        return Response(generate(), mimetype='text/event-stream')
+def logs_content():
+    content, next_offset, reset = _read_log(request.args.get('offset'))
+    return jsonify({'content': content, 'next_offset': next_offset, 'reset': reset})
 
 
-@logs_bp.route('/download/', methods=['GET', 'POST'])
+@logs_bp.route('/download/', methods=['GET'])
 @login_required
 def logs_download():
-    fullname = os.path.join(current_app.config['LOG_DIR'], 'app.log')
-    return send_file(f'/{fullname}')
-
-
-@logs_bp.route('/')
-@login_required
-def logs():
-    return render_template('/logs/logs.html')
+    path = _log_path()
+    if not os.path.isfile(path):
+        abort(404)
+    return send_file(path, as_attachment=True, download_name='app.log', mimetype='text/plain')

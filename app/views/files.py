@@ -1,123 +1,102 @@
-import os
-from flask import render_template, request, Blueprint, jsonify, abort, current_app
+import posixpath
+from urllib.parse import quote
+
+from flask import Blueprint, abort, current_app, render_template
 from flask_login import login_required
-from app.extensions import storage_client, redis_db
-from app.utils import getLogger, sort_list_mixedversion, timestamp_to_datetime, MtimeUpdateStrategySchema
-from app.tasks import mtime_updating, mtime_clearing
+from redis.exceptions import RedisError
+
+from app.extensions import redis_db, storage_client
+from app.utils import getLogger, sort_list_mixedversion, timestamp_to_datetime
 
 logger = getLogger(__name__)
-
 files_bp = Blueprint('files', __name__, url_prefix='/files')
+
+
+def _normalize_path(raw_path):
+    normalized = posixpath.normpath('/' + str(raw_path or '').lstrip('/'))
+    return normalized if normalized.startswith('/') else f'/{normalized}'
+
+
+def _metadata_is_dir(metadata, path):
+    for key in ('isDirectory', 'is_dir', 'isdir'):
+        if key in metadata:
+            return bool(metadata[key])
+    return storage_client.is_dir(path)
+
+
+def _files_link(path):
+    link = f'/files{quote(path, safe="/")}'
+    return link if link.endswith('/') else f'{link}/'
 
 
 @files_bp.route('/', defaults={'req_path': '/'})
 @files_bp.route('/<path:req_path>/')
 @login_required
 def files(req_path):
-    scheduler_default_interval = current_app.config['SCHEDULER_DEFAULT_INTERVAL']
-    req_path = req_path if req_path.startswith('/') else f'/{req_path}'
+    req_path = _normalize_path(req_path)
+    if not storage_client.exists(req_path) or not storage_client.is_dir(req_path):
+        abort(404)
 
-    # Return 404 if path doesn't exist
-    if not storage_client.exists(req_path):
-        return abort(404)
+    metadata_list = storage_client.listdir_attr(req_path)
+    paths = [item['path'] for item in metadata_list if item.get('path')]
+    try:
+        db_mtimes = redis_db.mget(paths) if paths else []
+    except RedisError as exc:
+        logger.warning(f"读取 mtime 缓存失败，将按未缓存展示：{exc}")
+        db_mtimes = [None] * len(paths)
+    db_mtime_by_path = dict(zip(paths, db_mtimes))
 
-    # Check if path is a file and serve
-    if not storage_client.is_dir(req_path):
-        # return send_file(req_path)
-        pass
-        return
+    names = [item['name'] for item in metadata_list]
+    sorted_names = sort_list_mixedversion(names)
+    width = max(1, len(str(len(sorted_names))))
+    sort_index = {name: str(index + 1).zfill(width) for index, name in enumerate(sorted_names)}
 
-    # Show directory contents
-    files_metadata = storage_client.listdir_attr(req_path)
-    files = []
-    total_count = 0
+    entries = []
     file_count = 0
     dir_count = 0
-    sorted_names = sort_list_mixedversion([x['name'] for x in files_metadata])
-    sort_name_map = {}
-    _adjuster = len(str(len(sorted_names)))
-    for i, name in enumerate(sorted_names):
-        sort_name_map[name] = str(i + 1).zfill(_adjuster)
-    for file_meta in files_metadata:
-        path = file_meta['path']
-        isdir = storage_client.is_dir(path) if req_path != '/' else True
-        mtime = storage_client.get_mtime(path)
-        dbmtime = redis_db.get(path)
-        if not isdir or not dbmtime or float(dbmtime) < float(mtime):
+    for metadata in metadata_list:
+        name = metadata['name']
+        path = metadata.get('path') or posixpath.join(req_path, name)
+        is_dir = _metadata_is_dir(metadata, path)
+        mtime = metadata.get('mtime')
+        if mtime is None:
+            mtime = storage_client.get_mtime(path)
+        db_mtime = db_mtime_by_path.get(path)
+        try:
+            need_update = db_mtime is None or float(db_mtime) < float(mtime)
+        except (TypeError, ValueError):
             need_update = True
-        else:
-            need_update = False
-        files.append(
+
+        entries.append(
             {
-                "name": file_meta['name'],
-                "path": path,
-                "isdir": isdir,
-                "mtime": timestamp_to_datetime(mtime),
-                "dbtime": timestamp_to_datetime(dbmtime) if dbmtime else '-',
-                "need_update": need_update,
-                "link": f"/files/{os.path.join( req_path, file_meta['name'])}",
-                "sort_index": sort_name_map[file_meta['name']],
+                'name': name,
+                'path': path,
+                'isdir': is_dir,
+                'mtime': timestamp_to_datetime(mtime),
+                'dbtime': timestamp_to_datetime(db_mtime),
+                'need_update': need_update,
+                'link': _files_link(path),
+                'sort_index': sort_index[name],
             }
         )
-        if isdir:
+        if is_dir:
             dir_count += 1
         else:
             file_count += 1
-        total_count += 1
-    path_units = list(filter(lambda x: x != '', req_path.split(os.path.sep)))
-    path_unit_links = [("主页", "/files")]
+
+    entries.sort(key=lambda entry: entry['sort_index'])
+    path_units = [unit for unit in req_path.split('/') if unit]
+    path_unit_links = [('主页', '/files/')]
+    current_path = ''
     for unit in path_units:
-        path_unit_links.append((unit, os.path.join(path_unit_links[-1][1], unit)))
+        current_path = posixpath.join(current_path, unit)
+        path_unit_links.append((unit, _files_link(current_path)))
 
     return render_template(
-        '/files/files.html',
+        'files/files.html',
         path_unit_links=path_unit_links,
         req_path=req_path,
-        files=files,
-        counts=(dir_count, file_count, total_count),
-        scheduler_default_interval=scheduler_default_interval,
+        files=entries,
+        counts=(dir_count, file_count, dir_count + file_count),
+        scheduler_default_interval=current_app.config['SCHEDULER_DEFAULT_INTERVAL'],
     )
-
-
-def mtime_updating_task_wrapper(mtime_update_strategy, folder, blacklist):
-    servers_cfg = current_app.config['MEDIA_SERVERS']
-    if mtime_update_strategy == 'partial':
-        task = mtime_updating.apply_async(args=[folder, blacklist, servers_cfg, True, False])
-        message = f"后台增量更新目录[{folder}]及其子目录缺失的mtime..."
-    elif mtime_update_strategy == 'full':
-        task = mtime_updating.apply_async(args=[folder, blacklist, servers_cfg, True, True])
-        message = f"后台全量更新目录[{folder}]及其子目录的mtime..."
-    elif mtime_update_strategy == 'reset':
-        task = mtime_clearing.apply_async(args=[folder])
-        message = f"后台清空目录[{folder}]及其子目录的mtime..."
-    else:
-        task = None
-        message = ""
-    return task, message
-
-
-@files_bp.route('/update_mtime/', methods=['PUT'])
-@login_required
-def monitored_folder_edit():
-    schema = MtimeUpdateStrategySchema()
-    try:
-        data = schema.load(request.json)
-    except Exception as e:
-        return jsonify(status='error', message=str(e))
-    folder = data['folder']
-    mtime_update_strategy = data.get('mtime_update_strategy', 'disabled')
-    try:
-        # 根据条件来更新mtime
-        task, _msg = mtime_updating_task_wrapper(mtime_update_strategy, folder, blacklist=[])
-        message = _msg
-        if task:
-            logger.info(f"{message}, 任务ID：{task.id}")
-        else:
-            logger.info(message)
-        rval = True
-    except Exception as e:
-        message = f"更新目录[{folder}]的mtime失败！{e}"
-        logger.error(message)
-        rval = False
-
-    return jsonify(status='success' if rval else 'error', message=message)

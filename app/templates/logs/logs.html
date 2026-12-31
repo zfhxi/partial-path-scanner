@@ -1,124 +1,72 @@
 {% extends "base.html" %}
-{% block title %}日志{% endblock %}
+
+{% block title %}运行日志{% endblock %}
+{% block page_id %}logs{% endblock %}
+
 {% block sidebar %}
 {% with sidebar_active='logs' %}
-{% include'sidebar.html' %}
+{% include "sidebar.html" %}
 {% endwith %}
 {% endblock %}
 
 {% block content %}
-<h2>日志</h2>
-<div class="btn-group" role="group" aria-label="Basic mixed styles example">
-    <button type="button" id="btn-refresh-log" class="btn btn-success">刷新日志</button>
-    <button type="button" id="btn-auto-scroll" onclick="toggle_scroll()" class="btn btn-info">滚动开启</button>
-    <button type="button" id="btn-download-log" class="btn btn-secondary"><a href="/logs/download/" download="app.log"
-            style="color:white; text-decoration:none;">下载日志</a></button>
-</div>
-<div id="log-result"></div>
+<header class="page-header">
+    <div>
+        <p class="eyebrow">Runtime Logs</p>
+        <h1 class="page-title">运行日志</h1>
+        <p class="page-subtitle">实时查看扫描、mtime 更新与 Webhook 处理记录，支持筛选和自动滚动。</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-secondary" href="{{ url_for('logs.logs_download') }}">
+            <svg class="icon"><use href="#icon-download"></use></svg>
+            下载日志
+        </a>
+    </div>
+</header>
+
+<section class="panel-card log-card">
+    <div class="log-toolbar">
+        <label class="search-box">
+            <svg class="icon"><use href="#icon-search"></use></svg>
+            <input type="search" id="log-search" placeholder="筛选日志内容" autocomplete="off">
+        </label>
+        <label class="select-shell select-shell--compact">
+            <select id="log-level" aria-label="日志级别">
+                <option value="ALL">全部级别</option>
+                <option value="DEBUG">DEBUG</option>
+                <option value="INFO">INFO</option>
+                <option value="WARNING">WARNING</option>
+                <option value="ERROR">ERROR</option>
+                <option value="CRITICAL">CRITICAL</option>
+            </select>
+        </label>
+        <div class="log-toolbar__actions">
+            <button type="button" class="btn btn-secondary btn--sm" id="log-refresh">
+                <svg class="icon"><use href="#icon-refresh"></use></svg>
+                刷新
+            </button>
+            <button type="button" class="btn btn-secondary btn--sm" id="log-follow" aria-pressed="true">
+                <svg class="icon"><use href="#icon-pause"></use></svg>
+                <span>滚动开启</span>
+            </button>
+            <button type="button" class="btn btn-ghost btn--sm" id="log-clear">清空视图</button>
+        </div>
+    </div>
+
+    <div class="log-meta">
+        <span class="log-connection" id="log-connection"><i></i><span>正在连接…</span></span>
+        <span id="log-count-label">0 行</span>
+    </div>
+
+    <div class="log-viewer" id="log-viewer" tabindex="0" aria-label="日志内容">
+        <div class="log-empty" id="log-empty">
+            <span class="spinner spinner--light"></span>
+            正在读取日志…
+        </div>
+    </div>
+</section>
 {% endblock %}
 
 {% block javascript %}
-
-<script type="text/javascript">
-    // 参考 https://github.com/shenxianmq/Auto_Symlink
-    var autoScroll = true
-    function toggle_scroll() {
-        if (autoScroll) {
-            autoScroll = false;
-            $("#btn-auto-scroll").text("滚动关闭");
-            $("#btn-auto-scroll").removeClass("btn-info").addClass("btn-dark");
-        } else {
-            autoScroll = true;
-            $("#btn-auto-scroll").text("滚动开启");
-            $("#btn-auto-scroll").removeClass("btn-dark").addClass("btn-info");
-        }
-    }
-
-    function scrollToBottom() {
-        $('#log-result').scrollTop($('#log-result')[0].scrollHeight);
-    }
-
-    function handleInput() {
-        if (autoScroll) {
-            // 如果在底部且最后一行不是空行，则滚动到底部
-            scrollToBottom();
-        }
-    }
-    setInterval(function () {
-        // 执行的代码
-        handleInput()
-    }, 1000); // 每隔1000毫秒执行一次
-
-    /*
-    // 添加鼠标悬停事件监听器
-    $('#log-result').mouseover(function () {
-        if (autoScroll) toggle_scroll();
-    });
-    // 添加鼠标移开事件监听器
-    $('#log-result').mouseout(function () {
-        if (!autoScroll) toggle_scroll();
-    });*/
-    // 连接到 SSE 日志流
-    function connectToLogStream() {
-        // 创建一个新的 EventSource 对象来连接到服务器端的 SSE 端点
-        eventSource = new EventSource('/logs/get');
-        eventSource.onopen = function () {
-            //console.log('Server-Sent-Event连接成功！')
-        };
-        // 当收到消息时，更新日志内容
-        eventSource.onmessage = function (event) {
-            if (event.data != 'null')
-                $('#log-result').html($('#log-result').html() + event.data)
-        };
-
-        // 处理 SSE 连接关闭的情况
-        eventSource.onclose = function () {
-            console.log('Server-Sent-Event关闭！');
-        };
-
-        // 处理错误
-        eventSource.onerror = function (err) {
-            //console.error('Server-Sent-Event连接失败！', err);
-            //eventSource.close();
-        };
-    }
-
-    // 加载全部日志
-    function loadFullLog() {
-        try {
-            if (eventSource) {
-                eventSource.close();
-                console.log('关闭已有的Server-Sent-Event连接！');
-            }
-        } catch (error) {
-            // 错误处理
-        }
-        $.ajax({
-            url: '/logs/get',
-            type: 'POST',
-            //async: false,
-            success: function (result) {
-                if (result) {
-                    $('#log-result').html(result.data);
-                } else {
-                    $('#log-result').val("Log content not found in the response.");
-                }
-                scrollToBottom();
-                connectToLogStream();
-            },
-            error: function (xhr, status, error) {
-                $('#log-result').val("Error fetching log.\n" + error);
-            }
-        });
-    }
-
-    $('#btn-refresh-log').click(function () {
-        loadFullLog();
-    });
-    // 页面加载时，自动加载全部日志并连接到 SSE 日志流
-    $(window).on('load', function () {
-        loadFullLog();
-    });
-</script>
-
+<script src="{{ url_for('static', filename='js/logs.js') }}"></script>
 {% endblock %}

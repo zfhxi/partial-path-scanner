@@ -1,48 +1,46 @@
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="zh-CN">
 
 <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="generator" content="Codeply" />
-    <title>{% block title %}{% endblock %} - 局部扫描</title>
-    <base target="_self">
-
-    <link rel="stylesheet" href="/static/css/bootstrap.min.css">
-    <link rel="stylesheet" href="/static/css/bootstrap-icons.min.css">
-    <link rel="stylesheet" href="/static/css/datatables.min.css">
-    <link rel="stylesheet" href="/static/css/style.css">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0b654f">
+    <title>{% block title %}工作台{% endblock %} · 局部扫描</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 
-<body>
-    <div class="container-fluid">
-        <div class="row">
-            {% block sidebar %}
-            {% endblock %}
-            <div class="col-sm p-4 min-vh-100 custom-content">
-                {% block content %}
-                {% endblock %}
-            </div>
-        </div>
+<body class="{% block body_class %}{% endblock %}" data-page="{% block page_id %}{% endblock %}">
+    {% include 'icons.html' %}
+    <div class="app-frame {% block shell_class %}{% endblock %}">
+        {% block sidebar %}{% endblock %}
+        <main class="main-panel">
+            {% block content %}{% endblock %}
+        </main>
     </div>
 
-    <script src="/static/js/jquery-3.2.1.min.js"></script>
-    <script src="/static/js/datatables.min.js"></script>
-    <!-- <script src="/static/js/popper.min.js"></script> -->
-    <script src="/static/js/bootstrap.bundle.min.js"></script>
-    <script type="text/javascript">
-        $(document).ready(function () {
-            // 添加 popover
-            /*
-            var popoverTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="popover"]'))
-            var popoverList = popoverTriggerList.map(function (popoverTriggerEl) {
-                return new bootstrap.Popover(popoverTriggerEl)
-            })*/
-        });
-    </script>
-    {% block javascript %}
-    {% endblock %}
+    <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
 
+    <dialog class="app-dialog app-dialog--confirm" id="app-confirm">
+        <form method="dialog" class="dialog-card dialog-card--compact">
+            <div class="dialog-heading">
+                <span class="dialog-icon dialog-icon--danger">
+                    <svg class="icon"><use href="#icon-alert"></use></svg>
+                </span>
+                <div>
+                    <p class="eyebrow">需要确认</p>
+                    <h2 id="app-confirm-title">确认操作</h2>
+                </div>
+            </div>
+            <p class="dialog-copy" id="app-confirm-message"></p>
+            <div class="dialog-actions">
+                <button type="submit" value="cancel" class="btn btn-secondary">取消</button>
+                <button type="submit" value="confirm" class="btn btn-danger" id="app-confirm-ok">确认</button>
+            </div>
+        </form>
+    </dialog>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+    {% block javascript %}{% endblock %}
 </body>
 
 </html>

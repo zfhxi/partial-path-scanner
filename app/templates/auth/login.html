@@ -1,26 +1,67 @@
 {% extends "base.html" %}
 {% block title %}登录{% endblock %}
+{% block page_id %}login{% endblock %}
+{% block body_class %}auth-page{% endblock %}
+{% block shell_class %}app-frame--auth{% endblock %}
+
 {% block content %}
-<h1 class="page-header">登录</h1>
-{% include 'message.html' %}
-<div id="login-form">
-    <form method="post">
-        <label for="username">用户名</label>
-        <input type="text" name="user">
-        <label for="username">密码</label>
-        <input type="password" name="pwd">
-        <input type="submit" value="登录" name="登录">
-        <!-- {{msg}} -->
-    </form>
+<div class="auth-shell">
+    <section class="auth-story">
+        <div class="brand brand--light">
+            <span class="brand__mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                    <path d="M4 18L8 6h3l-4 12z"></path>
+                    <path d="M9 18L13 6h3l-4 12z"></path>
+                    <path d="M14 18L18 6h3l-4 12z"></path>
+                </svg>
+            </span>
+            <span class="brand__text">
+                <strong>局部扫描</strong>
+                <small>Partial Scanner</small>
+            </span>
+        </div>
+        <div class="auth-story__body">
+            <p class="eyebrow eyebrow--light">Media Library Automation</p>
+            <h1>把目录变化，<br>交给准确的一次局部扫描。</h1>
+            <p>连接 CloudDrive / OpenList 与 Plex、Emby，在文件变更发生时只刷新真正受影响的媒体路径。</p>
+        </div>
+        <div class="auth-features">
+            <span><svg class="icon"><use href="#icon-activity"></use></svg>Webhook 实时响应</span>
+            <span><svg class="icon"><use href="#icon-shield"></use></svg>路径映射与增量缓存</span>
+            <span><svg class="icon"><use href="#icon-layers"></use></svg>STRM 自动维护</span>
+        </div>
+    </section>
+
+    <section class="auth-card">
+        <div class="auth-card__head">
+            <p class="eyebrow">Welcome back</p>
+            <h2>登录工作台</h2>
+            <p>使用配置文件中的管理员账号继续。</p>
+        </div>
+        {% include 'message.html' %}
+        <form class="auth-form" method="post" id="login-form">
+            <label class="form-field">
+                <span class="form-label">用户名</span>
+                <span class="input-shell">
+                    <svg class="icon"><use href="#icon-server"></use></svg>
+                    <input type="text" name="user" id="username" autocomplete="username" placeholder="admin" required
+                        autofocus>
+                </span>
+            </label>
+            <label class="form-field">
+                <span class="form-label">密码</span>
+                <span class="input-shell">
+                    <svg class="icon"><use href="#icon-shield"></use></svg>
+                    <input type="password" name="pwd" id="password" autocomplete="current-password"
+                        placeholder="请输入密码" required>
+                </span>
+            </label>
+            <button type="submit" class="btn btn-primary btn--block btn--lg">
+                进入工作台
+                <svg class="icon"><use href="#icon-arrow-right"></use></svg>
+            </button>
+        </form>
+        <p class="auth-card__foot">账号与密码由 <code>config/config.yaml</code> 管理</p>
+    </section>
 </div>
-
-
-{% endblock %}
-
-{% block javascript %}
-<script type="text/javascript">
-    $(document).ready(function () {
-    });
-</script>
-
 {% endblock %}

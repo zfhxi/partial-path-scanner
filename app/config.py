@@ -1,8 +1,10 @@
 import os
-from app.utils import YAMLLoader, read_deepvalue, str2bool, dict2obj
+from datetime import timedelta
+
+from app.utils import YAMLLoader, read_deepvalue, str2bool
 
 
-app_dir = os.path.dirname(os.path.abspath(__file__))  # This directory
+app_dir = os.path.dirname(os.path.abspath(__file__))
 config_dir = os.path.join(app_dir, '../config/')
 log_dir = os.path.join(app_dir, '../log/')
 
@@ -26,6 +28,10 @@ class BaseConfig(object):
         self.SECRET_KEY = read_deepvalue(self._config, 'flask', 'secret_key')
         self.FLASK_USERNAME = read_deepvalue(self._config, 'flask', 'username')
         self.FLASK_PASSWORD = read_deepvalue(self._config, 'flask', 'password')
+        self.PERMANENT_SESSION_LIFETIME = timedelta(days=7)
+        self.SESSION_COOKIE_HTTPONLY = True
+        self.SESSION_COOKIE_SAMESITE = 'Lax'
+        self.MAX_CONTENT_LENGTH = 1024 * 1024
         # 数据库
         # Redis
         redis_host = read_deepvalue(self._config, 'databases', 'redis', 'host')
@@ -35,7 +41,9 @@ class BaseConfig(object):
         redis_db = read_deepvalue(self._config, 'databases', 'redis', 'db')
         self.REDIS_URL = f'redis://{redis_username}:{redis_password}@{redis_host}:{redis_port}/{redis_db}'
         self.REDIS_SOCKET_TIMEOUT = int(read_deepvalue(self._config, 'databases', 'redis', 'socket_timeout'))
-        self.REDIS_CONNECTION_POOL = str2bool(read_deepvalue(self._config, 'databases', 'redis', 'pool_enabled'))
+        redis_cfg = read_deepvalue(self._config, 'databases', 'redis')
+        self.REDIS_CONNECTION_POOL = str2bool(redis_cfg.get('pool_enabled', True))
+        self.RATELIMIT_STORAGE_URI = os.getenv('RATELIMIT_STORAGE_URI', self.REDIS_URL)
         # Celery
         celery_broker_db = read_deepvalue(self._config, 'databases', 'redis', 'celery_broker_db')
         celery_result_db = read_deepvalue(self._config, 'databases', 'redis', 'celery_result_db')
@@ -48,25 +56,22 @@ class BaseConfig(object):
         self.CELERY_RESULT_BACKEND = (
             f'redis://{redis_username}:{redis_password}@{redis_host}:{redis_port}/{celery_result_db}'
         )
-        self.CELERY_LOG_DIR = os.path.join(self.APP_DIR, '_celery_logs')
-        self.CELERY = dict2obj(
-            dict(
-                broker_url=self.CELERY_BROKER_URL,
-                result_backend=self.CELERY_RESULT_BACKEND,
-                broker_connection_retry_on_startup=True,
-                task_ignore_result=False,
-                task_track_started=True,
-                worker_concurrency=None if celery_worker_concurrency == 0 else celery_worker_concurrency,
-                worker_pool_restarts=True,  # refer to https://github.com/celery/celery/issues/8966
-                broker_heartbeat=10,
-                broker_connection_timeout=15,
-                broker_connection_retry=True,
-                broker_connection_max_retries=200,
-                worker_cancel_long_running_tasks_on_connection_loss=True,
-                result_backend_always_retry=True,
-                redis_backend_health_check_interval=10,
-                timezone=read_deepvalue(self._config, 'flask', 'scheduler', 'timezone'),
-            )
+        self.CELERY = dict(
+            broker_url=self.CELERY_BROKER_URL,
+            result_backend=self.CELERY_RESULT_BACKEND,
+            broker_connection_retry_on_startup=True,
+            task_ignore_result=False,
+            task_track_started=True,
+            worker_concurrency=None if celery_worker_concurrency == 0 else celery_worker_concurrency,
+            worker_pool_restarts=True,
+            broker_heartbeat=10,
+            broker_connection_timeout=15,
+            broker_connection_retry=True,
+            broker_connection_max_retries=200,
+            worker_cancel_long_running_tasks_on_connection_loss=True,
+            result_backend_always_retry=True,
+            redis_backend_health_check_interval=10,
+            timezone=read_deepvalue(self._config, 'flask', 'scheduler', 'timezone'),
         )
         # SQLAlchemy
         self.SQLALCHEMY_DATABASE_URI = "sqlite:///" + os.path.join(
@@ -78,12 +83,14 @@ class BaseConfig(object):
         self.SQLALCHEMY_POOL_SIZE = int(read_deepvalue(self._config, 'databases', 'sqlite', 'pool_size'))
         # 调度器
         self.SCHEDULER_TIMEZONE = read_deepvalue(self._config, 'flask', 'scheduler', 'timezone')
-        self.SCHEDULER_API_ENABLED = str2bool(read_deepvalue(self._config, 'flask', 'scheduler', 'api_enabled'))
+        # 不暴露 APScheduler 自带的 HTTP 管理接口。
+        self.SCHEDULER_API_ENABLED = False
         self.SCHEDULER_DEFAULT_INTERVAL = read_deepvalue(self._config, 'flask', 'scheduler', 'default_interval')
         # 文件存储
         storage_providers = read_deepvalue(self._config, 'storage_providers')
         self.STORAGE_PROVIDER = storage_providers.get('provider', None)
-        assert self.STORAGE_PROVIDER is not None, '请设置storage_providers.provider'
+        if self.STORAGE_PROVIDER is None:
+            raise ValueError('请设置 storage_providers.provider')
         self.STORAGE_HOST = read_deepvalue(storage_providers, self.STORAGE_PROVIDER, 'host')
         self.STORAGE_USERNAME = read_deepvalue(storage_providers, self.STORAGE_PROVIDER, 'username')
         self.STORAGE_PASSWORD = read_deepvalue(storage_providers, self.STORAGE_PROVIDER, 'password')
@@ -91,17 +98,14 @@ class BaseConfig(object):
         self.UPDATE_MTIME_ON_STARTUP = str2bool(os.getenv('UPDATE_MTIME_ON_STARTUP', 'False'))
         self.UPDATE_MTIME_OF_ALL = str2bool(os.getenv('UPDATE_MTIME_OF_ALL', 'False'))
         # 文件变更处理器的配置
-        self.FC_HANDLER_ALLOWED_EXTS = read_deepvalue(self._config, 'flask', 'filechangehandler', 'allowed_exts')
-        self.FC_HANDLER_ALLOWED_PATH_KEYWORDS = read_deepvalue(
-            self._config, 'flask', 'filechangehandler', 'allowed_path_keywords'
-        )
-        self.FC_HANDLER_TIMER_INTERVAL = read_deepvalue(self._config, 'flask', 'filechangehandler', 'timer_interval')
+        fc_cfg = read_deepvalue(self._config, 'flask', 'filechangehandler')
+        self.FC_HANDLER_ALLOWED_EXTS = fc_cfg.get('allowed_exts', [])
+        self.FC_HANDLER_ALLOWED_PATH_KEYWORDS = fc_cfg.get('allowed_path_keywords', [])
+        self.FC_HANDLER_TIMER_INTERVAL = fc_cfg.get('timer_interval', 10)
         self.FC_HANDLER_SYNC_OTHER_DEVICE_ENABLED = str2bool(
-            read_deepvalue(self._config, 'flask', 'filechangehandler', 'sync_other_device_enabled')
+            fc_cfg.get('sync_other_device_enabled', False)
         )
-        self.FC_HANDLER_SYNC_OTHER_DEVICE_URL = read_deepvalue(
-            self._config, 'flask', 'filechangehandler', 'sync_other_device_url'
-        )
+        self.FC_HANDLER_SYNC_OTHER_DEVICE_URL = fc_cfg.get('sync_other_device_url', '')
 
 
 class DevConfig(BaseConfig):

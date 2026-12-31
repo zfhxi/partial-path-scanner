@@ -1,0 +1,249 @@
+# 重构说明
+
+## 背景与目标
+
+本次重构围绕三个目标展开：
+
+1. 按“凹槽跟随”视觉方案重做界面：选中行的白色背景与右侧内容区连成一体，切换导航时圆角凹槽滑向新选项。
+2. 精简后端：删除重复路由、无调用接口、进程内全局状态和不再需要的依赖；修复影响可靠性、并发和扫描效率的问题。
+3. 重整文档：让部署、配置、接口和重构决策都有明确入口。
+
+重构前项目是一个基于 Bootstrap 5、jQuery、DataTables、Font Awesome 的 Flask 单体应用；后端同时承担页面渲染、JSON 接口、Webhook、APScheduler 调度和 Celery 任务投递。
+
+## 总体结果
+
+- 前端第三方运行库清零，页面只加载项目自己的 CSS 与 JavaScript。
+- 静态资源文件内容总量从约 **4.49 MB** 降到约 **71 KB**（不含模板和图片）。
+- 直接依赖从 22 项精简到 14 项：移除 10 个库，新增 `PyYAML`、`redis` 两个更直接的实现，并停止运行无实际任务的 Celery Beat 与 Flower 进程。
+- 监控、文件浏览、日志三个主页面全部重写为统一视觉和交互。
+- 所有重复接口已合并或删除，接口行为记录在 [API.md](API.md)。
+- 后端通过 Python 编译检查、JavaScript 语法检查和 Flask 测试客户端冒烟测试。
+
+## 一、界面重构
+
+### 1. 视觉系统
+
+参考图的核心特征被拆解为以下元素：
+
+- 深翡翠绿圆角侧边栏，带轻微渐变、斜向纹理和高光；
+- 侧边栏中的导航项使用半透明圆角容器；
+- 选中项为白色，左侧保留圆角，右侧延伸进内容区；
+- 选中项右侧带绿色状态圆点；
+- 内容区使用暖白 / 浅灰绿表面、细边框和大圆角卡片；
+- 标题、统计卡片、表格、弹窗、按钮、状态徽标保持同一套颜色和圆角语言。
+
+颜色、阴影、圆角、字体和间距统一收敛到 `app/static/css/style.css` 顶部的 CSS 变量中。
+
+### 2. 凹槽跟随实现
+
+实现分为三层：
+
+1. **HTML 结构**：`sidebar.html` 在导航列表内放置一个独立的 `.nav-notch` 指示层，它不绑定任何具体链接，只负责表现当前选中行。
+2. **CSS 造型**：
+   - `.nav-notch` 使用与主内容区一致的背景色；
+   - 左侧圆角为 `18px`，右侧不加圆角并向内容区延伸；
+   - `::before` / `::after` 使用径向渐变生成上下两个四分之一圆，形成白色凹槽与深色侧边栏之间的内凹过渡；
+   - 指示层宽度比导航内容多出 `52px`，越过侧边栏右边缘进入内容区，从而与右侧白底连成一体。
+3. **JavaScript 动效**：
+   - 页面加载时根据当前激活项计算 `top` 和 `height`；
+   - 点击新导航项时，先更新激活态，再通过 `transform` / `height` 过渡把凹槽滑到新选项；
+   - 390 ms 后跳转页面，使跨页面导航也能看到完整滑动；
+   - 使用 `sessionStorage` 记录目标导航项，避免页面刷新后重复播放动画；
+   - 支持 `prefers-reduced-motion`，减少动效偏好用户会直接跳转；
+   - 窗口尺寸变化时重新测量，窄屏下退化为普通白色胶囊选中态。
+
+### 3. 页面重写
+
+#### 定时监控
+
+- 由服务端 DataTables 改为原生 JS 拉取 `/monitor/list/` 并渲染。
+- 新增统计卡片、搜索筛选、状态开关、空状态、加载状态和错误状态。
+- 添加 / 编辑共用同一个 `<dialog>` 表单，删除、扫描、启停均使用统一确认弹窗与 Toast 提示。
+
+#### 目录浏览
+
+- 保留服务端首屏渲染，避免目录较大时等待额外 JSON 请求。
+- 新增路径面包屑、统计卡片、客户端筛选、状态徽标与图标按钮。
+- 添加监控、更新 mtime 使用统一弹窗组件。
+- 修复原页面所有操作按钮依赖全局 jQuery 和 DataTables 初始化的问题。
+
+#### 运行日志
+
+- 删除 SSE 长连接和全局行号，改为增量 JSON 短轮询。
+- 新增级别筛选、关键字筛选、清空视图、自动滚动开关、连接状态和行数统计。
+- 日志内容使用 `textContent` 写入，不再由后端拼接 HTML 字符串，避免日志内容被当作 HTML 解析。
+
+#### 登录页
+
+- 改为品牌说明区 + 登录卡片的分栏布局；
+- 复用统一表单、按钮、消息提示与移动端响应式样式。
+
+### 4. 前端依赖清理
+
+| 原资源 | 处理 | 原因 |
+| --- | --- | --- |
+| jQuery 3.2.1 | 删除 | 页面逻辑量小，原生 Fetch / DOM API 足够 |
+| Bootstrap CSS / JS | 删除 | 仅使用少量布局与弹窗能力，自定义设计系统更轻且更贴近参考图 |
+| DataTables | 删除 | 监控页为单接口列表，文件页为服务端渲染，不需要表格框架 |
+| Popper | 删除 | 随 Bootstrap 一起移除 |
+| Font Awesome | 删除 | 改为内联 SVG Symbol，无字体下载与图标闪烁 |
+| Bootstrap Icons | 删除 | 同上 |
+
+所有图标集中在 `app/templates/icons.html`，页面按需通过 `<use href="#icon-...">` 引用。
+
+## 二、后端重构
+
+### 1. 扩展与依赖
+
+| 原依赖 / 组件 | 重构后 | 说明 |
+| --- | --- | --- |
+| `setuptools` | 删除 | 项目没有运行时构建步骤，不再直接依赖 |
+| `Flask-CORS` | 删除 | UI 与 API 同源；Webhook 是服务端到服务端请求，不需要浏览器 CORS |
+| `Flask-Redis` | 直接使用 `redis-py` | 原封装长期缺少维护；`RedisStore` 只保留初始化与属性代理 |
+| `Marshmallow` | 纯 Python 校验模块 | 仅 5 个小型请求体，移除 Schema / Field 抽象后更直接 |
+| `Flask-Bcrypt` | Werkzeug 密码哈希 | Werkzeug 随 Flask 安装，默认使用 scrypt，减少二进制依赖 |
+| `PlexAPI` | `urllib3` + `ElementTree` | 仅需读取媒体库列表和刷新路径两个 Plex HTTP 接口 |
+| `Requests` | `urllib3` | Emby 与跨设备同步只做简单 JSON 请求 |
+| `ruamel.yaml` | `PyYAML` | 配置只读，不再保留“写回 YAML 并保留注释”的未使用能力 |
+| `coloredlogs` | 标准库 `logging` | 去掉第三方日志格式化依赖，并修复重复添加 Handler 的问题 |
+| `Flower` | 删除 | Web 端不再提供 Flower 入口；容器内停止额外运行 Flower 进程 |
+| `Celery Beat` 进程 | 删除 | 项目没有 `beat_schedule`，周期任务由 APScheduler 承担 |
+
+保留的核心依赖：Flask、Flask-Login、Flask-SQLAlchemy、Flask-APScheduler、Flask-Limiter、Celery、gevent、redis、urllib3、PyYAML、pypinyin、python-clouddrive2、python-openlist、supervisor。
+
+### 2. 路由与蓝图收拢
+
+- `monitor.py` 只保留监控目录 CRUD、扫描和 mtime 任务接口，不再重复渲染首页。
+- `index.py` 只保留工作台页面与 `/file_notify` Webhook。
+- `files.py` 只负责目录浏览；mtime 任务入口迁入 `monitor.py`。
+- `logs.py` 只保留页面、增量读取和下载三个接口。
+- 删除 `/task_status/<task_id>`、`/index/`、重复的 `/logs/` 视图、`/monitor/` 页面入口和 `/monitor/scan_folder_unconditionally/`。
+- 立即扫描统一为 `POST /monitor/scan/`，通过 `force` 区分“提前触发定时任务”和“直接扫描任意路径”。
+
+完整接口表见 [API.md](API.md)。
+
+### 3. 性能与资源占用
+
+#### 文件浏览：消除 N+1 网络与 Redis 调用
+
+重构前每个目录条目都会：
+
+1. 调用一次 `storage_client.is_dir()`；
+2. 调用一次 `storage_client.get_mtime()`；
+3. 调用一次 `redis_db.get()`。
+
+重构后：
+
+- 直接使用 `listdir_attr()` 已返回的目录类型与 `mtime` 元数据；
+- 只有元数据缺失时才回退到远程查询；
+- 使用一次 `redis_db.mget(paths)` 批量读取 mtime 缓存。
+
+目录条目较多时，远程请求次数从约 `2N + N` 次降为 1 次目录查询 + 1 次 Redis 批量查询。
+
+#### Plex / Emby 请求
+
+- 移除 PlexAPI 的完整对象模型初始化；
+- Plex 媒体库只在首次扫描时通过 XML 解析，失败时按需重载；
+- 移除扫描请求后的固定 `sleep(1)`，避免多目录扫描被人为串行拖慢；
+- Emby 扫描判断改为接受任意 2xx 状态。
+
+#### 静态资源与前端运行开销
+
+- 删除约 4.5 MB 的第三方 JS / CSS / 字体；
+- 页面不再执行 jQuery、DataTables 初始化；
+- 日志长连接改为 1.5 秒一次的轻量 JSON 轮询，单次只传输新增字节；
+- 服务端启用 `gevent.monkey.patch_all()` 后再启动 WSGI，避免阻塞 I/O 拖住协程。
+
+### 4. 可靠性与正确性修复
+
+| 问题 | 修复 |
+| --- | --- |
+| 日志 SSE 使用进程内全局 `global_line_number`，多客户端互相覆盖，而且读取一次后连接不再持续输出新行 | 删除全局游标，按请求传入的字节偏移读取，文件截断时自动重置 |
+| 日志由后端拼接 HTML，存在转义风险 | API 只返回纯文本，前端用 `textContent` 渲染 |
+| 文件变更处理器先执行回调再清空队列，回调期间的新事件会丢失 | 加锁复制并清空队列，再在锁外执行回调 |
+| Webhook 回调闭包延迟读取 Flask `current_app`，定时线程中会失去应用上下文 | 在请求上下文内提前捕获媒体服务器配置 |
+| 创建类 Webhook 只读取 `destination_file`，字段为空时事件会被静默丢弃 | 优先使用 CloudDrive 提供的 `source_file`，缺失时再回退到目标路径 |
+| 路径映射按配置顺序返回第一个匹配，与“最长前缀优先”的文档语义不一致 | 按完整路径段匹配，并选择最长的 `source` 前缀 |
+| `find_updated_folders()` 用浮点数与字符串比较根目录 mtime，可能每次都被判定为变化 | 统一转为浮点数，并单独处理首次缓存缺失 |
+| `ScanningPool4DeletedPaths` 从错误层级读取 `strm` 扩展名配置 | 改为读取 `media_servers.embystrm.strm` 对应的实际配置层级 |
+| StrmProcessor 强制把文件包装成 `CloudDrivePath`，不利于 OpenList 兼容 | 直接使用两个存储库 `walk_attr()` 返回的 `path` 字段 |
+| StrmProcessor 删除不存在的 `.strm` 时可能抛出异常 | 删除前检查文件是否存在 |
+| 文件扩展名过滤大小写不一致 | 统一转为小写比较 |
+| 每次启动都删除全部用户再重新创建，数据库写入与哈希开销固定发生 | 改为同步配置管理员：只清理多余用户，密码变化时才重新哈希 |
+| 旧数据库中的 bcrypt 密码哈希无法直接被 Werkzeug 验证 | `check_password()` 捕获格式不兼容并返回 `False`，启动时自动迁移为新的 scrypt 哈希 |
+| `/logs/` 路由重复注册 | 删除重复视图 |
+| APScheduler 自带 HTTP 管理接口由配置开启但业务未使用 | 固定关闭 `SCHEDULER_API_ENABLED`，避免额外暴露面 |
+| CORS 对所有接口放开 | 删除 CORS 扩展，保持同源访问 |
+| 日志 Logger 每次调用都重复添加 Handler | 改为根 Logger 一次配置，按目标文件去重 |
+| Celery mtime 清空按字符串前缀删除，可能误删相似目录 | 仅删除目录本身或以“目录/”开头的键 |
+
+### 5. 调度与任务模型
+
+- APScheduler 仍负责定时监控任务，任务 ID 为目录路径，创建时使用 `replace_existing=True`。
+- Celery 只负责 mtime 更新、mtime 清空、手动扫描和跨设备同步。
+- `Celery Beat` 没有配置任何周期任务，因此不再启动。
+- Celery Worker 不再启动 APScheduler 或执行启动期扫描，避免与 Web 进程重复调度。
+- 监控目录启用 / 暂停、重命名、删除时，数据库与 APScheduler Job 同步更新。
+- 监控页“立即扫描”会优先提前触发已启用的调度任务；目录未启用时自动退化为手动扫描，不再要求前端二次确认并调用额外接口。
+
+## 三、文档重构
+
+- `README.md`：重写为项目入口，覆盖功能、工作流、Docker Compose、配置、Webhook、EmbyStrm、反向代理、项目结构与运维。
+- `docs/API.md`：列出页面、监控 API、日志 API、Webhook 字段、响应格式与旧接口迁移关系。
+- `docs/REFACTORING.md`：记录本次 UI 方案、依赖替换、性能优化、缺陷修复和兼容性变化。
+
+## 四、兼容性与迁移
+
+### 配置兼容
+
+- `template/config.yaml` 仍是推荐配置模板。
+- `flask.scheduler.api_enabled` 已不再使用；即使旧配置保留该字段，后端也会固定关闭调度器 HTTP API。
+- 文件变更处理器缺失时使用安全默认值：空扩展名、空路径关键词、10 秒防抖、关闭跨设备同步。
+- 旧 Redis 配置中的 `pool_enabled` 继续生效，用于控制 Redis 连接池最大连接数。
+- 可通过环境变量 `RATELIMIT_STORAGE_URI` 覆盖限流存储；默认使用项目 Redis。
+
+### 接口兼容
+
+这是一次有意的破坏性整理，Web UI 已同步更新。外部脚本若直接调用旧接口，需要按下表迁移：
+
+| 旧接口 | 新接口 |
+| --- | --- |
+| `POST /monitor/scan_folder_unconditionally/` | `POST /monitor/scan/`，传 `force: true` |
+| `PUT /files/update_mtime/` | `PUT /monitor/mtime/` |
+| `GET /logs/get/` | `GET /logs/content/?offset=<next_offset>` |
+| `GET /index/` | `GET /` |
+| `GET /task_status/<task_id>` | 无替代接口，任务状态以日志与 Celery 结果后端为准 |
+
+### 部署兼容
+
+- 不再需要 `FLOWER_*` 环境变量。
+- 容器只启动 Web 进程和 Celery Worker 两个应用进程，另由 Supervisor 管理。
+- `entrypoint` 改为 POSIX `/bin/sh` 可执行脚本，移除对 Alpine 中不存在的 Bash 的依赖。
+- 日志文件位置保持不变：`log/app.log`、`log/celery_task.log`。
+
+## 五、验证
+
+本次重构执行了以下检查：
+
+1. `python -m compileall -q app run.py`：全部 Python 文件通过语法编译。
+2. `node --check app/static/js/*.js`：全部前端脚本通过语法检查。
+3. Flask 测试客户端冒烟流程（使用临时配置、假存储客户端、假 Redis 与假 Celery 任务）：
+   - 未登录访问 `/` 正确跳转登录页；
+   - 登录、工作台、目录浏览、日志页面可渲染；
+   - 监控目录添加、重命名、启停、扫描、mtime 任务、删除均返回预期结果；
+   - Webhook 正常接收并过滤事件；
+   - 已移除接口和旧前端资源返回 `404`（被目录动态路由覆盖的旧 POST 接口返回 `405`）。
+4. 模板和静态资源检查：
+   - 页面不再引用 jQuery、Bootstrap、DataTables、Font Awesome；
+   - 所有图标来自内联 SVG Symbol；
+   - 静态资源目录只剩项目自己的 CSS / JS。
+
+仓库目前没有既有测试套件，因此没有新增测试文件；上述冒烟脚本仅用于本次验证，未提交到仓库。
+
+## 六、后续建议
+
+- 为 `validation.py`、`folder_monitor.py` 的 mtime 比较和日志增量读取补充单元测试。
+- 为 Webhook 增加可选签名校验和来源 IP 白名单。
+- 将配置加载错误改为带字段路径的启动校验，尽早提示缺失项。
+- 如果目录规模继续增长，可将 `/monitor/list/` 的分页或搜索下推到服务端。
+- 在真实 Plex / Emby / CloudDrive2 环境中补充一次端到端扫描回归测试。

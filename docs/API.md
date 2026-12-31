@@ -1,0 +1,251 @@
+# API 与路由说明
+
+除登录接口和 `/file_notify` 外，所有页面和接口都要求已登录会话。登录使用 Flask Session Cookie，默认有效期 7 天。
+
+JSON 接口成功时返回：
+
+```json
+{
+  "status": "success",
+  "message": "操作说明"
+}
+```
+
+失败时返回 HTTP `4xx/5xx`，响应体为：
+
+```json
+{
+  "status": "error",
+  "message": "错误原因"
+}
+```
+
+常见状态码：`400` 参数错误，`404` 资源不存在，`409` 目录冲突，`500` 任务或服务端异常。
+
+## 页面
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/auth/login/` | 登录页 |
+| `POST` | `/auth/login/` | 表单登录，字段为 `user`、`pwd` |
+| `GET/POST` | `/auth/logout/` | 注销并清空会话 |
+| `GET` | `/` | 定时监控工作台 |
+| `GET` | `/files/` | 目录浏览根路径 |
+| `GET` | `/files/<path>/` | 浏览指定云端目录 |
+| `GET` | `/logs/` | 运行日志页 |
+
+旧入口 `/index/`、`/monitor/` 页面路由和重复的 `/auth/register` 代码已移除。
+
+## 监控目录 API
+
+### 查询列表
+
+```http
+GET /monitor/list/
+```
+
+返回数组，按中文拼音排序：
+
+```json
+[
+  {
+    "name": "/115/Public/影视",
+    "enabled": true,
+    "blacklist": "/115/Public/临时,/115/Public/待整理",
+    "interval": "1d",
+    "offset": 0.1,
+    "next_run_time": "01-02 08:30:00",
+    "sort_index": "01"
+  }
+]
+```
+
+### 添加目录
+
+```http
+POST /monitor/add/
+Content-Type: application/json
+```
+
+```json
+{
+  "folder": "/115/Public/影视",
+  "enabled": true,
+  "interval": "1d",
+  "offset": 0.1,
+  "blacklist": "/115/Public/临时,/115/Public/待整理",
+  "mtime_update_strategy": "partial"
+}
+```
+
+- `folder`：必填，非空路径。
+- `enabled`：布尔值，默认 `true`。
+- `interval`：必填，`timeparse` 支持的间隔，例如 `30m`、`12h`、`1d`。
+- `offset`：大于等于 `0` 的数字，用作调度随机延迟比例。
+- `blacklist`：逗号分隔字符串或字符串数组。
+- `mtime_update_strategy`：`disabled`、`partial`、`full`。
+
+目录已存在时返回 `409`。
+
+### 编辑目录
+
+```http
+PUT /monitor/edit/
+```
+
+请求体与添加接口相同，并增加 `new_folder` 字段用于重命名：
+
+```json
+{
+  "folder": "/115/Public/影视",
+  "new_folder": "/115/Public/电影",
+  "enabled": true,
+  "interval": "2h",
+  "offset": 0.1,
+  "blacklist": "",
+  "mtime_update_strategy": "disabled"
+}
+```
+
+### 启用 / 暂停
+
+```http
+PUT /monitor/edit_status/
+```
+
+```json
+{
+  "folder": "/115/Public/影视",
+  "enabled": false
+}
+```
+
+暂停只移除定时任务，不删除目录配置和 Redis 中的 mtime 缓存。
+
+### 删除目录
+
+```http
+DELETE /monitor/delete/
+```
+
+```json
+{
+  "folder": "/115/Public/影视"
+}
+```
+
+### 立即扫描
+
+```http
+POST /monitor/scan/
+```
+
+```json
+{
+  "folder": "/115/Public/影视",
+  "force": false
+}
+```
+
+- `force: false` 且存在启用中的定时任务时，提前触发该调度任务。
+- 没有定时任务或 `force: true` 时，直接提交 `manual_scan_bg` 后台任务。
+- 目录浏览页的“立即扫描”使用 `force: true`，不要求目录已经配置为监控项。
+
+### 更新 mtime 缓存
+
+```http
+PUT /monitor/mtime/
+```
+
+```json
+{
+  "folder": "/115/Public/影视",
+  "mtime_update_strategy": "partial"
+}
+```
+
+`mtime_update_strategy` 可选：
+
+- `partial`：只补齐缺失的目录 mtime；
+- `full`：强制刷新目录及其子目录的 mtime；
+- `reset`：删除该目录及其子目录在 Redis 中的 mtime 记录。
+
+如果目录已经配置了监控项，任务会沿用其黑名单；否则使用空黑名单。
+
+## 日志 API
+
+### 读取增量内容
+
+```http
+GET /logs/content/
+GET /logs/content/?offset=131072
+```
+
+返回：
+
+```json
+{
+  "content": "纯文本日志片段",
+  "next_offset": 132580,
+  "reset": false
+}
+```
+
+- 首次请求不传 `offset`，服务返回末尾最多 512 KB 内容，`reset` 为 `true`。
+- 后续请求传上次返回的 `next_offset`，服务只返回新增字节。
+- 文件被轮转或截断时，服务会自动回到末尾 512 KB，并将 `reset` 设为 `true`。
+- 单次最多读取 1 MB，并在必要时截断到最后一个换行符。
+
+页面使用 1.5 秒短轮询，不再依赖 SSE 或进程内全局游标。
+
+### 下载日志
+
+```http
+GET /logs/download/
+```
+
+返回 `app.log` 附件；文件不存在时返回 `404`。
+
+## Webhook
+
+### 文件变更通知
+
+```http
+POST /file_notify
+Content-Type: application/json
+```
+
+```json
+{
+  "device_name": "device",
+  "event_name": "create",
+  "data": [
+    {
+      "action": "create",
+      "is_dir": "false",
+      "source_file": "/115/Public/demo.mkv",
+      "destination_file": ""
+    }
+  ]
+}
+```
+
+- `is_dir` 同时兼容字符串 `"true"` 和布尔值 `true`。
+- 路径必须包含至少一个 `allowed_path_keywords`。
+- 非目录事件的文件扩展名必须位于 `allowed_exts`。
+- `create`、`delete`、`rename` 分别转换为创建、删除、移动 / 重命名处理。
+- 接口按来源地址限流，默认 `1/second`，使用 Redis 作为限流存储。
+- 开启 `sync_other_device_enabled` 后，原始通知会异步转发到 `sync_other_device_url`。
+
+## 已移除或合并的旧接口
+
+| 旧接口 | 处理方式 |
+| --- | --- |
+| `GET /index/` | 移除，统一使用 `/` |
+| `GET /monitor/` 页面 | 移除重复页面入口 |
+| `GET /task_status/<task_id>` | 移除，未使用且不参与业务流程 |
+| `POST /monitor/scan_folder_unconditionally/` | 合并到 `POST /monitor/scan/` 的 `force` 参数 |
+| `PUT /files/update_mtime/` | 迁移为 `PUT /monitor/mtime/` |
+| `GET /logs/get/`（SSE） | 替换为 `GET /logs/content/` JSON 增量接口 |
+| 重复注册的 `GET /logs/` | 删除重复视图 |
+| `GET /auth/logout/` 的重复重定向逻辑 | 统一清理会话并跳转登录页 |

@@ -2,14 +2,13 @@ flask:
     # webui 监听地址和端口
     host: 0.0.0.0
     port: 2024
-    secret_key: "secret_key" # 无需修改
+    secret_key: "secret_key" # 建议修改为随机长字符串，修改后需要重新登录
     # 登录页面的用户名和密码
     username: "admin"
     password: "admin"
     scheduler:
         # 调度器的配置，以下参数均无需修改
         timezone: "Asia/Shanghai" # 时区
-        api_enabled: true # 是否启用API
         default_interval: 1d # 默认执行间隔，单位m/h/d，分别对应分钟/小时/天，更多请参考https://github.com/wroberts/pytimeparse 程序暂未调用此参数
     filechangehandler:
         timer_interval: 10 # 无需修改。监控文件变更时，处理变动文件的定时执行间隔（单位秒）。

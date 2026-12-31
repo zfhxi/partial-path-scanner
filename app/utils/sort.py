@@ -1,11 +1,14 @@
-from pypinyin import lazy_pinyin, Style
 import unicodedata
+
+from pypinyin import Style, lazy_pinyin
 
 
 def is_chinese(char):
-    if 'CJK' in unicodedata.name(char):
-        return True
-    else:
+    if not char:
+        return False
+    try:
+        return 'CJK' in unicodedata.name(char)
+    except ValueError:
         return False
 
 
@@ -15,9 +18,13 @@ def get_first_letter_from_pinyin(text):
 
 
 def sort_list_by_pinyin(lst):
-    # sorted_lst = sorted(lst, key=lambda x: lazy_pinyin(x, style=Style.FIRST_LETTER))
-    sorted_lst = sorted(lst, key=lambda x: ''.join(lazy_pinyin(x, style=Style.FIRST_LETTER)))
-    return sorted_lst
+    return sorted(
+        lst,
+        key=lambda value: (
+            ''.join(lazy_pinyin(value, style=Style.FIRST_LETTER)).casefold(),
+            value.casefold(),
+        ),
+    )
 
 
 def sort_list_mixedversion(lst):
@@ -28,4 +35,4 @@ def sort_list_mixedversion(lst):
             chinese_lst.append(x)
         else:
             non_chinese_lst.append(x)
-    return sorted(non_chinese_lst) + sort_list_by_pinyin(chinese_lst)
+    return sorted(non_chinese_lst, key=str.casefold) + sort_list_by_pinyin(chinese_lst)

@@ -1,18 +1,15 @@
-{% with msg = get_flashed_messages(with_categories=True) %}
-{% if msg %}
-{% for category, message in msg %}
-    {% if category == 'error' %}
-        {% set alert_class = 'danger' %}
-    {% elif category == 'message' %}
-        {% set alert_class = 'secondary' %}
-    {% else %}
-        {% set alert_class = category %}
-    {% endif %}
-<div class="alert alert-{{ alert_class }} alert-dismissible fade show" role="alert">
-  <!-- <strong>{{category}}</strong>{{ message }} -->
-    {{ message }}
-    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% if messages %}
+<div class="flash-stack">
+    {% for category, message in messages %}
+    <div class="flash flash--{{ 'danger' if category == 'error' else category }}" role="alert">
+        <svg class="icon"><use href="#icon-alert"></use></svg>
+        <span>{{ message }}</span>
+        <button type="button" class="flash__close" data-dismiss-flash aria-label="关闭提示">
+            <svg class="icon"><use href="#icon-x"></use></svg>
+        </button>
+    </div>
+    {% endfor %}
 </div>
-{% endfor %}
 {% endif %}
 {% endwith %}

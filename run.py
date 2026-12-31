@@ -1,3 +1,7 @@
+from gevent import monkey
+
+monkey.patch_all()
+
 from gevent import pywsgi
 from app import app, FLASK_DEBUG
 

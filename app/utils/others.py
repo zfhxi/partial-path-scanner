@@ -1,4 +1,3 @@
-from datetime import datetime
 import time
 
 
@@ -16,23 +15,21 @@ def read_deepvalue(data, *keys):
 def str2bool(v):
     if isinstance(v, bool):
         return v
-    elif str(v).lower() in ["true", "1"]:
-        return True
-    elif str(v).lower() in ["false", "0", ""] or (bool(v) is False):
+    if v is None:
         return False
-    else:
-        raise ValueError("Boolean value expected.")
+    normalized = str(v).strip().lower()
+    if normalized in {"true", "1", "yes", "on"}:
+        return True
+    if normalized in {"false", "0", "no", "off", ""}:
+        return False
+    raise ValueError("Boolean value expected.")
 
 
 def timestamp_to_datetime(timestamp):
-    if type(timestamp) == str:
+    if timestamp in (None, '', '-'):
+        return '-'
+    try:
         timestamp = float(timestamp)
-    # 转换成localtime
-    time_local = time.localtime(timestamp)
-    # 转换成新的时间格式(2016-05-05 20:28:54)
-    dt = time.strftime("%Y-%m-%d %H:%M:%S", time_local)
-    return dt
-
-
-def current_time():
-    return datetime.now().replace(microsecond=0)
+    except (TypeError, ValueError):
+        return '-'
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp))

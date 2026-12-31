@@ -1,15 +1,17 @@
-import os, sys, time
-import shutil
-from pathlib import Path
-from plexapi.server import PlexServer
-from urllib.parse import quote_plus
-import requests
-from requests import RequestException
-from app.utils import getLogger
 import concurrent.futures
-from clouddrive import CloudDrivePath
+import json
+import os
+import shutil
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import urlencode
+
+import urllib3
+
+from .logger import getLogger
 
 logger = getLogger(__name__)
+HTTP_TIMEOUT = urllib3.Timeout(connect=5, read=30)
 
 
 def is_subpath(_path: Path, _parent: Path) -> bool:
@@ -40,8 +42,8 @@ class StrmProcessor:
     def __init__(self, strm_config, fs) -> None:
         self.strm_cnf = strm_config
         self.max_workers = int(self.strm_cnf.get("max_workers", 1))
-        self.video_exts = self.strm_cnf.get("video_exts", [])
-        self.metadata_exts = self.strm_cnf.get("metadata_exts", [])
+        self.video_exts = [str(ext).lower() for ext in self.strm_cnf.get("video_exts", [])]
+        self.metadata_exts = [str(ext).lower() for ext in self.strm_cnf.get("metadata_exts", [])]
         self.enable_copy_metadata = self.strm_cnf.get("enable_copy_metadata", False)
         self.enable_clean_invalid_strm = self.strm_cnf.get("enable_clean_invalid_strm", False)
         self.enable_clean_invalid_folders = self.strm_cnf.get("enable_clean_invalid_folders", False)
@@ -99,12 +101,11 @@ class StrmProcessor:
         target_path = os.path.dirname(file_path).replace(src_root, dest_root, 1)
         # 判断是strm文件还是元数据文件
         if file_extension in self.video_exts:
-            os.makedirs(target_path, exist_ok=True)
             strm_file_path = os.path.join(target_path, os.path.splitext(os.path.basename(file_path))[0] + '.strm')
-            # 标准化路径
             strm_file_path = os.path.normpath(strm_file_path)
-            os.remove(strm_file_path)
-            return True  # "已生成strm文件"
+            if os.path.exists(strm_file_path):
+                os.remove(strm_file_path)
+            return True
 
         elif self.enable_copy_metadata and file_extension in self.metadata_exts:
             target_file_path = os.path.join(target_path, os.path.basename(file_path))
@@ -168,13 +169,16 @@ class StrmProcessor:
         if self.enable_clean_invalid_metadata:
             self.cleanup_invalid_metadata(src_folder, dest_folder)
 
-    def fs_walk_files(self, top: str, blacklist=[], **kwargs):
+    def fs_walk_files(self, top: str, blacklist=None, **kwargs):
+        blacklist = set(blacklist or [])
         for _, dirs, files in self.fs.walk_attr(top, topdown=True, **kwargs):
             _dirs = [
-                d for d in dirs if not (d['path'] in blacklist or d['name'].startswith('.'))
-            ]  # not valid when topdown=False
+                directory
+                for directory in dirs
+                if not (directory['path'] in blacklist or directory['name'].startswith('.'))
+            ]
             dirs[:] = _dirs
-            yield [CloudDrivePath(self.fs, **a) for a in files]
+            yield [file_meta['path'] for file_meta in files if file_meta.get('path')]
 
     def run(self, path, **kwargs):
         logger.warning(f"开始处理路径: {path}...")
@@ -191,7 +195,7 @@ class StrmProcessor:
                 break
         # if not self.fs.attr(path)['isDirectory']:  # 如果是文件
         # FIXME: 通过splitext来粗略判断是否为文件夹，并不能百分百准确
-        ext = os.path.splitext(path)[1]
+        ext = os.path.splitext(path)[1].lower()
         if ext == '' or ext not in self.known_file_exts:  # 如果是文件夹
             if deleted:
                 need_deleting_path = path.replace(src_folder, dest_folder, 1)
@@ -200,8 +204,7 @@ class StrmProcessor:
             else:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
                     for files in self.fs_walk_files(src_folder):
-                        for file in files:
-                            file_path = file.fullPathName
+                        for file_path in files:
                             executor.submit(self.process_file, file_path, src_folder, dest_folder, mount_folder)
             # 清理失效文件（夹）
             self.clean_invalid(src_folder, dest_folder)
@@ -217,149 +220,189 @@ class StrmProcessor:
         logger.info("处理完成！")
 
 
-# refer to:
-# https://github.com/jxxghp/MoviePilot/blob/19165eff759f14e9947e772c574f9775b388df0e/app/modules/plex/plex.py#L355
+def map_path(path, rules):
+    path = str(path)
+    mapped_path = None
+    matched_length = -1
+
+    for source, target in rules:
+        if not source or not target:
+            continue
+
+        source_prefix = str(source).rstrip('/')
+        target_prefix = str(target).rstrip('/')
+
+        if source_prefix == '':
+            suffix = path
+        elif path == source_prefix or path.startswith(source_prefix + '/'):
+            suffix = path[len(source_prefix):]
+        else:
+            continue
+
+        if len(source_prefix) > matched_length:
+            mapped_path = target_prefix + suffix
+            matched_length = len(source_prefix)
+
+    return mapped_path if mapped_path is not None else path
+
+
 class PlexScanner:
     def __init__(self, config) -> None:
         self.server_type = 'plex'
-        # self.server_cnf = config[self.server_type]
-        self.server_cnf = config
-        try:
-            self.pms = PlexServer(self.server_cnf["host"], self.server_cnf["token"])
-            self._libraies = self.pms.library.sections()
-        except Exception as e:
-            logger.error(f"[PLEX] Failed to connect to the Plex Media Server!\n{e}")
-        self.path_mapping_rules = get_path_mapping_rules(self.server_cnf)
-        self.isfile_based_scanning = self.server_cnf.get('isfile_based_scanning', True)
+        self.host = config['host'].rstrip('/')
+        self.token = config['token']
+        self.http = urllib3.PoolManager(timeout=HTTP_TIMEOUT)
+        self.path_mapping_rules = get_path_mapping_rules(config)
+        self.isfile_based_scanning = config.get('isfile_based_scanning', True)
+        self._libraries = []
+        self._load_libraries()
 
-    def reconnect(self):
+    def _request(self, method, path, fields=None):
+        return self.http.request(
+            method,
+            f'{self.host}{path}',
+            fields=fields,
+            headers={'X-Plex-Token': self.token, 'Accept': 'application/xml'},
+        )
+
+    def _load_libraries(self):
         try:
-            self.pms = PlexServer(self.server_cnf["host"], self.server_cnf["token"])
-            self._libraies = self.pms.library.sections()
-        except Exception as e:
-            logger.error(f"[PLEX] Failed to connect to the Plex Media Server!\n{e}")
+            response = self._request('GET', '/library/sections')
+            if response.status != 200:
+                raise RuntimeError(f'HTTP {response.status}')
+            root = ET.fromstring(response.data)
+            libraries = []
+            for directory in root.findall('.//Directory'):
+                key = directory.get('key')
+                locations = [
+                    location.get('path')
+                    for location in directory.findall('./Location')
+                    if location.get('path')
+                ]
+                if key and locations:
+                    libraries.append((key, locations))
+            self._libraries = libraries
+            return bool(libraries)
+        except (urllib3.exceptions.HTTPError, ET.ParseError, RuntimeError) as exc:
+            logger.error(f"[PLEX] Failed to load libraries from {self.host}: {exc}")
+            return False
 
     def find_library_by_path(self, path: Path) -> str:
-        """
-        Determine which media this path belongs to.
-        """
-
         if path is None:
-            return ""
-        try:
-            for lib in self._libraies:
-                if hasattr(lib, "locations") and lib.locations:
-                    for location in lib.locations:
-                        if is_subpath(path, Path(location)):
-                            if path.is_file():
-                                # plex media server only supports refreshing folders not files
-                                # path = path.parent
-                                pass
-                            # return lib.key, lib.title, str(path)
-                            return lib.key
-        except Exception as err:
-            logger.error(f"[PLEX] Unable to find a library for the path[{path.as_posix()}]\n{err}")
-        return ""
+            return ''
+        for key, locations in self._libraries:
+            for location in locations:
+                if is_subpath(path, Path(location)):
+                    return key
+        return ''
 
-    # def plex_scan_specific_path(self, plex_libraies, directory):
     def scan_path(self, path: str, **kwargs) -> bool:
-        for rule in self.path_mapping_rules:
-            if path.startswith(rule[0]):
-                path = path.replace(rule[0], rule[1], 1)
-                break
+        mapped_path = map_path(str(path), self.path_mapping_rules)
+        library_key = self.find_library_by_path(Path(mapped_path))
+        if not library_key and self._load_libraries():
+            library_key = self.find_library_by_path(Path(mapped_path))
+        if not library_key:
+            logger.error(f"路径[{mapped_path}]未被包含在 Plex 媒体库的子目录中!")
+            return False
         try:
-            lib_key = self.find_library_by_path(Path(path))
-            if not bool(lib_key):
-                logger.error(f"路径[{path}]未被包含在何媒体库的子目录中!")
+            response = self._request(
+                'GET',
+                f'/library/sections/{library_key}/refresh',
+                fields={'path': mapped_path},
+            )
+            if not 200 <= response.status < 300:
+                logger.error(f"Failed to scan the path[{mapped_path}]! HTTP {response.status}")
                 return False
-            if bool(lib_key) and bool(path):
-                # logger.info(f"[PLEX] Scanning the library[{lib_title}] - path[{path}]")
-                self.pms.query(f"/library/sections/{lib_key}/refresh?path={quote_plus(Path(path).as_posix())}")
-                time.sleep(1)
-                logger.warning(f"- {path}")
-                return True
-            else:
-                logger.error(f"[PLEX] Unable to find a library for the path[{path}]!")
-                return False
-        except Exception as e:
-            logger.error(f"[PLEX] Failed to scan the path[{path}]!\n{e}")
+            logger.warning(f"- {mapped_path}")
+            return True
+        except urllib3.exceptions.HTTPError as exc:
+            logger.error(f"Failed to scan the path[{mapped_path}]!\n{exc}")
             return False
 
 
-# refer to:
-# https://github.com/NiNiyas/autoscan/blob/master/jelly_emby.py#L88
-# https://github.com/jxxghp/MoviePilot/blob/19165eff759f14e9947e772c574f9775b388df0e/app/modules/emby/emby.py
 class EmbyScanner:
     def __init__(self, config) -> None:
         self.server_type = 'emby'
-        # self.server_cnf = config[self.server_type]
-        self.server_cnf = config
-        self.host = self.server_cnf['host']
-        self.api_key = self.server_cnf['api_key']
-        self.path_mapping_rules = get_path_mapping_rules(self.server_cnf)
-        self.isfile_based_scanning = self.server_cnf.get('isfile_based_scanning', True)
-        # 获取所有媒体文件夹
+        self.host = config['host'].rstrip('/')
+        self.api_key = config['api_key']
+        self.path_mapping_rules = get_path_mapping_rules(config)
+        self.isfile_based_scanning = config.get('isfile_based_scanning', True)
+        self.http = urllib3.PoolManager(timeout=HTTP_TIMEOUT)
         self.library_folders_map = {}
         self.folders_library_map = {}
         self.library_all_folders = []
         self.get_libraries()
 
+    def _request(self, method, path, **kwargs):
+        fields = dict(kwargs.pop('fields', {}))
+        fields['api_key'] = self.api_key
+        url = f'{self.host}{path}'
+        if kwargs.get('body') is not None or kwargs.get('json') is not None:
+            url = f'{url}?{urlencode(fields)}'
+            fields = None
+        return self.http.request(method, url, fields=fields, **kwargs)
+
     def get_libraries(self):
+        self.library_folders_map = {}
+        self.folders_library_map = {}
+        self.library_all_folders = []
         try:
-            response = requests.get(
-                self.host + f'/Library/SelectableMediaFolders?api_key={self.api_key}',
-            )
-            data = response.json()
-            # self.folders = response.json()
+            response = self._request('GET', '/Library/SelectableMediaFolders')
+            if response.status != 200:
+                raise RuntimeError(f'HTTP {response.status}')
+            data = json.loads(response.data.decode('utf-8'))
             for library_meta in data:
                 library_name = library_meta['Name']
-                raw_sub_folders = library_meta['SubFolders']
                 sub_folders = []
-                for _sub in raw_sub_folders:
-                    sub_folders.append(_sub['Path'])
-                    self.folders_library_map[_sub['Path']] = library_name
-
+                for sub_folder in library_meta.get('SubFolders', []):
+                    path = sub_folder.get('Path')
+                    if not path:
+                        continue
+                    sub_folders.append(path)
+                    self.folders_library_map[path] = library_name
                 self.library_folders_map[library_name] = sub_folders
                 self.library_all_folders.extend(sub_folders)
-        except RequestException as e:
-            logger.error(f"Failed to get libraries from {self.server_type}!\n{e}")
+        except (urllib3.exceptions.HTTPError, ValueError, KeyError, RuntimeError) as exc:
+            logger.error(f"Failed to get libraries from {self.server_type}!\n{exc}")
 
     def find_library_by_path(self, path: Path) -> str:
         if path is None:
-            return ""
-        for lib_sub_path in self.library_all_folders:
-            if is_subpath(path, Path(lib_sub_path)):
-                return self.folders_library_map[lib_sub_path]
-        return ""
+            return ''
+        for library_sub_path in self.library_all_folders:
+            if is_subpath(path, Path(library_sub_path)):
+                return self.folders_library_map[library_sub_path]
+        return ''
+
+    def _refresh_path(self, path: str) -> bool:
+        mapped_path = map_path(str(path), self.path_mapping_rules)
+        library_name = self.find_library_by_path(Path(mapped_path))
+        if not library_name and not self.library_all_folders:
+            self.get_libraries()
+            library_name = self.find_library_by_path(Path(mapped_path))
+        if not library_name:
+            logger.error(f"路径[{mapped_path}]未被包含在 {self.server_type} 媒体库的子目录中!")
+            return False
+
+        payload = {'Updates': [{'Path': mapped_path, 'UpdateType': 'Created'}]}
+        headers = {'Accept': 'application/json', 'Content-Type': 'application/json'}
+        try:
+            response = self._request(
+                'POST',
+                '/Library/Media/Updated',
+                headers=headers,
+                body=json.dumps(payload).encode('utf-8'),
+            )
+            if not 200 <= response.status < 300:
+                logger.error(f"Failed to scan the path[{mapped_path}]! HTTP {response.status}")
+                return False
+            logger.warning(f"- {mapped_path}")
+            return True
+        except urllib3.exceptions.HTTPError as exc:
+            logger.error(f"Failed to refresh the path[{mapped_path}]!\n{exc}")
+            return False
 
     def scan_path(self, path: str, **kwargs) -> bool:
-        for rule in self.path_mapping_rules:
-            if path.startswith(rule[0]):
-                path = path.replace(rule[0], rule[1], 1)
-                break
-        data = {"Updates": [{"Path": f"{path}", "UpdateType": "Created"}]}
-        headers = {"accept": "application/json", "Content-Type": "application/json"}
-        try:
-            lib_name = self.find_library_by_path(Path(path))
-            if not bool(lib_name):
-                logger.error(f"路径[{path}]未被包含在何媒体库的子目录中!")
-                return False
-            command = requests.post(
-                self.host + f'/Library/Media/Updated?api_key={self.api_key}',
-                headers=headers,
-                json=data,
-            )
-            time.sleep(1)
-            if command.status_code == 204:
-                logger.warning(f"- {path}")
-                return True
-            else:
-                logger.error(f"Failed to scan the path[{path}]!")
-                return False
-        except RequestException as e:
-            logger.error(f"Failed to refresh the path[{path}]!\n{e}")
-            # raise RequestException(f"Error occurred when trying to send scan request to {self.server_type}. {e}")
-            return False
+        return self._refresh_path(path)
 
 
 class EmbyStrmScanner(EmbyScanner):
@@ -370,29 +413,4 @@ class EmbyStrmScanner(EmbyScanner):
 
     def scan_path(self, path: str, **kwargs) -> bool:
         self.strm_processor.run(path, **kwargs)
-        for rule in self.path_mapping_rules:
-            if path.startswith(rule[0]):
-                path = path.replace(rule[0], rule[1], 1)
-                break
-        data = {"Updates": [{"Path": f"{path}", "UpdateType": "Created"}]}
-        headers = {"accept": "application/json", "Content-Type": "application/json"}
-        try:
-            lib_name = self.find_library_by_path(Path(path))
-            if not bool(lib_name):
-                logger.error(f"路径[{path}]未被包含在何媒体库的子目录中!")
-                return False
-            command = requests.post(
-                self.host + f'/Library/Media/Updated?api_key={self.api_key}',
-                headers=headers,
-                json=data,
-            )
-            time.sleep(1)
-            if command.status_code == 204:
-                logger.warning(f"- {path}")
-                return True
-            else:
-                logger.error(f"Failed to scan the path[{path}]!")
-                return False
-        except RequestException as e:
-            logger.error(f"Failed to refresh the path[{path}]!\n{e}")
-            return False
+        return self._refresh_path(path)

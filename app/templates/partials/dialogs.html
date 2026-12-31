@@ -1,0 +1,133 @@
+{% macro folder_dialog(prefix, default_interval='1 day') %}
+<dialog class="app-dialog" id="{{ prefix }}-folder-dialog">
+    <form class="dialog-card" id="{{ prefix }}-folder-form" novalidate>
+        <div class="dialog-heading">
+            <span class="dialog-icon">
+                <svg class="icon"><use href="#icon-folder"></use></svg>
+            </span>
+            <div>
+                <p class="eyebrow">目录监控</p>
+                <h2 id="{{ prefix }}-folder-title">添加监控目录</h2>
+            </div>
+            <button type="button" class="icon-button dialog-close" data-dialog-close aria-label="关闭">
+                <svg class="icon"><use href="#icon-x"></use></svg>
+            </button>
+        </div>
+
+        <div class="form-grid">
+            <label class="form-field form-field--full">
+                <span class="form-label">监控目录</span>
+                <span class="input-shell">
+                    <svg class="icon"><use href="#icon-folder"></use></svg>
+                    <input id="{{ prefix }}-folder" name="folder" type="text" autocomplete="off"
+                        placeholder="/115/Public/影视" required>
+                </span>
+                <small>填写 CloudDrive / OpenList 中的绝对路径</small>
+            </label>
+
+            <label class="form-field form-field--switch">
+                <span>
+                    <span class="form-label">启用监控</span>
+                    <small>关闭后保留配置，但不再执行定时遍历</small>
+                </span>
+                <span class="switch">
+                    <input id="{{ prefix }}-enabled" name="enabled" type="checkbox" checked>
+                    <span class="switch__track"></span>
+                </span>
+            </label>
+
+            <label class="form-field">
+                <span class="form-label">遍历间隔</span>
+                <span class="input-shell">
+                    <svg class="icon"><use href="#icon-clock"></use></svg>
+                    <input id="{{ prefix }}-interval" name="interval" type="text" value="{{ default_interval }}"
+                        placeholder="1d / 12h / 30m" required>
+                </span>
+                <small>支持 m（分）、h（时）、d（天）</small>
+            </label>
+
+            <label class="form-field">
+                <span class="form-label">间隔偏移</span>
+                <span class="input-shell">
+                    <svg class="icon"><use href="#icon-activity"></use></svg>
+                    <input id="{{ prefix }}-offset" name="offset" type="number" min="0" step="0.05" value="0.1">
+                </span>
+                <small>大于 0 时启用随机延迟，降低集中扫描压力</small>
+            </label>
+
+            <label class="form-field form-field--full">
+                <span class="form-label">黑名单目录</span>
+                <span class="input-shell">
+                    <svg class="icon"><use href="#icon-sliders"></use></svg>
+                    <input id="{{ prefix }}-blacklist" name="blacklist" type="text"
+                        placeholder="/115/Public/临时目录, /115/Public/待整理">
+                </span>
+                <small>可选，多个路径用英文或中文逗号分隔</small>
+            </label>
+
+            <label class="form-field form-field--full" data-strategy-field>
+                <span class="form-label">添加后的 mtime 策略</span>
+                <span class="select-shell">
+                    <select id="{{ prefix }}-strategy" name="mtime_update_strategy">
+                        <option value="disabled">不更新</option>
+                        <option value="partial">更新缺失的目录 mtime</option>
+                        <option value="full">全量刷新目录 mtime</option>
+                    </select>
+                </span>
+                <small>仅在新增目录时生效</small>
+            </label>
+        </div>
+
+        <p class="form-error" id="{{ prefix }}-folder-error" hidden></p>
+        <div class="dialog-actions">
+            <button type="button" class="btn btn-secondary" data-dialog-close>取消</button>
+            <button type="submit" class="btn btn-primary" id="{{ prefix }}-folder-submit">保存目录</button>
+        </div>
+    </form>
+</dialog>
+{% endmacro %}
+
+{% macro mtime_dialog(prefix) %}
+<dialog class="app-dialog" id="{{ prefix }}-mtime-dialog">
+    <form class="dialog-card dialog-card--compact" id="{{ prefix }}-mtime-form" novalidate>
+        <div class="dialog-heading">
+            <span class="dialog-icon">
+                <svg class="icon"><use href="#icon-database"></use></svg>
+            </span>
+            <div>
+                <p class="eyebrow">缓存维护</p>
+                <h2>更新目录 mtime</h2>
+            </div>
+            <button type="button" class="icon-button dialog-close" data-dialog-close aria-label="关闭">
+                <svg class="icon"><use href="#icon-x"></use></svg>
+            </button>
+        </div>
+
+        <div class="form-grid">
+            <label class="form-field form-field--full">
+                <span class="form-label">目录</span>
+                <span class="input-shell input-shell--readonly">
+                    <svg class="icon"><use href="#icon-folder"></use></svg>
+                    <input id="{{ prefix }}-mtime-folder" type="text" readonly>
+                </span>
+            </label>
+            <label class="form-field form-field--full">
+                <span class="form-label">更新策略</span>
+                <span class="select-shell">
+                    <select id="{{ prefix }}-mtime-strategy">
+                        <option value="partial">更新缺失的目录 mtime</option>
+                        <option value="full">全量刷新目录 mtime</option>
+                        <option value="reset">清空该目录下的 mtime 缓存</option>
+                    </select>
+                </span>
+            </label>
+        </div>
+
+        <p class="form-error" id="{{ prefix }}-mtime-error" hidden></p>
+        <div class="dialog-actions">
+            <button type="button" class="btn btn-secondary" data-dialog-close>取消</button>
+            <button type="submit" class="btn btn-primary">提交任务</button>
+        </div>
+    </form>
+</dialog>
+{% endmacro %}
