@@ -61,6 +61,9 @@ class PjaxStructureTest(unittest.TestCase):
         self.assertIn('data-nav="monitor"', self.sidebar_template)
         self.assertIn('data-nav="files"', self.sidebar_template)
         self.assertIn('data-nav="logs"', self.sidebar_template)
+        self.assertIn("url_for('index_bp.index', page='monitor')", self.sidebar_template)
+        self.assertIn("url_for('index_bp.index', page='files')", self.sidebar_template)
+        self.assertIn("url_for('index_bp.index', page='logs')", self.sidebar_template)
         self.assertIn('href="{{ url_for(\'auth.logout\') }}" data-no-pjax', self.sidebar_template)
         self.assertIn(
             'href="{{ url_for(\'logs.logs_download\') }}" data-no-pjax',
@@ -81,6 +84,7 @@ class PjaxStructureTest(unittest.TestCase):
             'window.location.assign',
             'data-no-pjax',
             'isDownloadUrl',
+            'searchParams.get(\'page\')',
         )
         for token in required_tokens:
             self.assertIn(token, self.app_js, token)

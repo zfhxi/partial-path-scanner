@@ -10,7 +10,7 @@ auth_bp = Blueprint('auth', __name__, url_prefix='/auth')
 @auth_bp.route('/login/', methods=['GET', "POST"])
 def login():
     if current_user.is_authenticated:
-        return redirect(url_for('index_bp.index'))
+        return redirect(url_for('index_bp.index', page='monitor'))
     if request.method == 'GET':
         return render_template('auth/login.html')
 
@@ -20,7 +20,7 @@ def login():
     if user and user.check_password(password):
         login_user(LoginUser(user.id))
         session.permanent = True
-        return redirect(url_for('index_bp.index'))
+        return redirect(url_for('index_bp.index', page='monitor'))
 
     flash('用户名或密码输入错误', 'error')
     return render_template('auth/login.html'), 401

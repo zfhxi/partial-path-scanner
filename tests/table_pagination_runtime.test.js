@@ -126,20 +126,77 @@ function createElement(options = {}) {
         closest(selector) {
             let node = this;
             while (node) {
-                if (
-                    selector === '.table-wrap' &&
-                    String(node.className || '')
-                        .split(/\s+/)
-                        .includes('table-wrap')
-                ) {
-                    return node;
-                }
-                if (selector === 'tr' && node.tagName === 'TR') return node;
-                if (
-                    selector === 'button[data-action]' &&
-                    node.tagName === 'BUTTON' &&
-                    node.dataset.action
-                ) {
+                const parts = String(selector)
+                    .split(',')
+                    .map((part) => part.trim())
+                    .filter(Boolean);
+                const matches = parts.some((part) => {
+                    if (part === '.table-wrap') {
+                        return String(node.className || '')
+                            .split(/\s+/)
+                            .includes('table-wrap');
+                    }
+                    if (part === 'button[data-action]') {
+                        return node.tagName === 'BUTTON' && Boolean(node.dataset.action);
+                    }
+                    if (part.startsWith('#')) return node.id === part.slice(1);
+                    if (part.startsWith('.')) {
+                        return String(node.className || '')
+                            .split(/\s+/)
+                            .includes(part.slice(1));
+                    }
+                    if (/^[a-zA-Z]+$/.test(part)) {
+                        return node.tagName === part.toUpperCase();
+                    }
+                    if (part.startsWith('[') && part.endsWith(']')) {
+                        const expression = part.slice(1, -1);
+                        const equalsIndex = expression.indexOf('=');
+                        const name = (
+                            equalsIndex === -1
+                                ? expression
+                                : expression.slice(0, equalsIndex)
+                        ).trim();
+                        const expected =
+                            equalsIndex === -1
+                                ? null
+                                : expression
+                                      .slice(equalsIndex + 1)
+                                      .trim()
+                                      .replace(/^["']|["']$/g, '');
+                        let actual;
+                        let present = false;
+                        if (name.startsWith('data-')) {
+                            const datasetKey = name
+                                .slice(5)
+                                .replace(/-([a-z])/g, (_, character) =>
+                                    character.toUpperCase(),
+                                );
+                            if (
+                                Object.prototype.hasOwnProperty.call(
+                                    node.dataset || {},
+                                    datasetKey,
+                                )
+                            ) {
+                                actual = node.dataset[datasetKey];
+                                present = true;
+                            }
+                        }
+                        if (
+                            !present &&
+                            Object.prototype.hasOwnProperty.call(
+                                node.attributes || {},
+                                name,
+                            )
+                        ) {
+                            actual = node.attributes[name];
+                            present = true;
+                        }
+                        if (!present) return false;
+                        return expected === null || String(actual) === expected;
+                    }
+                    return false;
+                });
+                if (matches) {
                     return node;
                 }
                 node = node.parentNode;
@@ -297,7 +354,7 @@ function createMonitorRoot() {
     };
 }
 
-function createFolderDialogRoot(prefix = 'monitor') {
+function createFolderDialogRoot(prefix = 'monitor', options = {}) {
     const root = createRoot(prefix);
     const dialog = createElement({
         tagName: 'dialog',
@@ -349,6 +406,91 @@ function createFolderDialogRoot(prefix = 'monitor') {
         id: `${prefix}-folder-submit`,
         tagName: 'button',
     });
+    let picker = null;
+    let pickerDialog = null;
+    if (options.withPicker) {
+        pickerDialog = createElement({
+            tagName: 'dialog',
+            id: `${prefix}-folder-picker-dialog`,
+            className: 'app-dialog app-dialog--picker',
+        });
+        picker = {
+            root: createElement({
+                className: 'folder-picker',
+                attributes: { 'data-folder-picker': '' },
+            }),
+            breadcrumbs: createElement({
+                attributes: { 'data-picker-breadcrumbs': '' },
+            }),
+            list: createElement({
+                attributes: { 'data-picker-list': '' },
+            }),
+            error: createElement({
+                attributes: { 'data-picker-error': '' },
+                hidden: true,
+            }),
+            errorText: createElement({
+                attributes: { 'data-picker-error-text': '' },
+            }),
+            filter: createElement({
+                tagName: 'input',
+                attributes: { 'data-picker-filter': '' },
+            }),
+            up: createElement({
+                tagName: 'button',
+                dataset: { pickerAction: 'up' },
+                attributes: { 'data-picker-action': 'up' },
+                disabled: true,
+            }),
+            selectCurrent: createElement({
+                tagName: 'button',
+                dataset: { pickerAction: 'select-current' },
+                attributes: { 'data-picker-action': 'select-current' },
+                disabled: true,
+            }),
+            refresh: createElement({
+                tagName: 'button',
+                dataset: { pickerAction: 'refresh' },
+                attributes: { 'data-picker-action': 'refresh' },
+            }),
+            retry: createElement({
+                tagName: 'button',
+                dataset: { pickerAction: 'retry' },
+                attributes: { 'data-picker-action': 'retry' },
+            }),
+            confirm: createElement({
+                tagName: 'button',
+                dataset: { pickerAction: 'confirm' },
+                attributes: { 'data-picker-action': 'confirm' },
+                disabled: true,
+            }),
+            cancel: createElement({
+                tagName: 'button',
+                dataset: { pickerAction: 'cancel' },
+                attributes: { 'data-picker-action': 'cancel' },
+            }),
+            selection: createElement({
+                attributes: { 'data-picker-selection': '' },
+                textContent: '尚未选择',
+            }),
+        };
+        picker.root.register('[data-picker-breadcrumbs]', picker.breadcrumbs);
+        picker.root.register('[data-picker-list]', picker.list);
+        picker.root.register('[data-picker-error]', picker.error);
+        picker.root.register('[data-picker-error-text]', picker.errorText);
+        picker.root.register('[data-picker-filter]', picker.filter);
+        picker.root.register('[data-picker-action="up"]', picker.up);
+        picker.root.register(
+            '[data-picker-action="select-current"]',
+            picker.selectCurrent,
+        );
+        picker.root.register('[data-picker-action="refresh"]', picker.refresh);
+        picker.root.register('[data-picker-action="confirm"]', picker.confirm);
+        picker.root.register('[data-picker-action="cancel"]', picker.cancel);
+        picker.root.register('[data-picker-selection]', picker.selection);
+        pickerDialog.register('[data-folder-picker]', picker.root);
+        root.register(`#${prefix}-folder-picker-dialog`, pickerDialog);
+    }
 
     form.register('[data-strategy-field]', strategyField);
     dialog.appendChild(form);
@@ -380,6 +522,8 @@ function createFolderDialogRoot(prefix = 'monitor') {
         strategyField,
         error,
         submit,
+        picker,
+        pickerDialog,
     };
 }
 
@@ -432,6 +576,7 @@ function createFilesRoot(names) {
 
 function createRuntime() {
     const storage = createStorage();
+    let assignedUrl = null;
     const document = {
         body: {
             dataset: {},
@@ -461,7 +606,13 @@ function createRuntime() {
     const window = {
         localStorage: storage,
         document,
-        location: { href: 'http://localhost/' },
+        location: {
+            href: 'http://localhost/',
+            assign(url) {
+                assignedUrl = String(url);
+                this.href = assignedUrl;
+            },
+        },
         history: {
             state: null,
             scrollRestoration: 'auto',
@@ -505,6 +656,9 @@ function createRuntime() {
         window,
         document,
         storage,
+        get assignedUrl() {
+            return assignedUrl;
+        },
         setFetch(nextFetch) {
             fetchImpl = nextFetch;
         },
@@ -514,10 +668,12 @@ function createRuntime() {
     };
 }
 
-function jsonResponse(payload, status = 200) {
+function jsonResponse(payload, status = 200, options = {}) {
     return {
         ok: status >= 200 && status < 300,
         status,
+        redirected: Boolean(options.redirected),
+        url: options.url || '',
         headers: {
             get(name) {
                 return name.toLowerCase() === 'content-type'
@@ -552,6 +708,72 @@ function monitorRowCount(html) {
 
 function visibleFileCount(rows) {
     return rows.filter((row) => !row.hidden).length;
+}
+
+function pickerBreadcrumbs(path) {
+    const breadcrumbs = [{ name: '根目录', path: '/' }];
+    if (path === '/') return breadcrumbs;
+    let current = '';
+    String(path)
+        .split('/')
+        .filter(Boolean)
+        .forEach((segment) => {
+            current += `/${segment}`;
+            breadcrumbs.push({ name: segment, path: current });
+        });
+    return breadcrumbs;
+}
+
+function pickerResponse(path) {
+    const data = {
+        '/': {
+            path: '/',
+            parent: null,
+            breadcrumbs: pickerBreadcrumbs('/'),
+            dirs: [
+                { name: '影视', path: '/影视' },
+                { name: '音乐', path: '/音乐' },
+            ],
+        },
+        '/影视': {
+            path: '/影视',
+            parent: '/',
+            breadcrumbs: pickerBreadcrumbs('/影视'),
+            dirs: [{ name: '国产剧', path: '/影视/国产剧' }],
+        },
+        '/音乐': {
+            path: '/音乐',
+            parent: '/',
+            breadcrumbs: pickerBreadcrumbs('/音乐'),
+            dirs: [{ name: '专辑', path: '/音乐/专辑' }],
+        },
+        '/fast': {
+            path: '/fast',
+            parent: '/',
+            breadcrumbs: pickerBreadcrumbs('/fast'),
+            dirs: [{ name: '快速目录', path: '/fast/快速目录' }],
+        },
+        '/slow': {
+            path: '/slow',
+            parent: '/',
+            breadcrumbs: pickerBreadcrumbs('/slow'),
+            dirs: [{ name: '慢速目录', path: '/slow/慢速目录' }],
+        },
+    };
+    return jsonResponse({
+        status: 'success',
+        message: '目录读取成功',
+        data: data[path] || {
+            path,
+            parent: path === '/' ? null : '/',
+            breadcrumbs: pickerBreadcrumbs(path),
+            dirs: [],
+        },
+    });
+}
+
+function pickerPathFromUrl(url) {
+    return new URL(String(url), 'http://localhost').searchParams.get('path') || '/';
 }
 
 function wait(milliseconds) {
@@ -788,6 +1010,291 @@ async function testFolderDialogAliasLifecycle() {
     dialog.destroy();
 }
 
+async function testFolderPickerNavigationAndSelection() {
+    const runtime = createRuntime();
+    const requested = [];
+    runtime.setFetch((url) => {
+        const requestedPath = pickerPathFromUrl(url);
+        requested.push(requestedPath);
+        return Promise.resolve(pickerResponse(requestedPath));
+    });
+
+    const dialogRoot = createFolderDialogRoot('monitor', { withPicker: true });
+    const dialog = new runtime.app.FolderDialog('monitor', { root: dialogRoot.root });
+    dialog.openCreate();
+    assert.equal(dialogRoot.dialog.open, true);
+    assert.equal(dialogRoot.pickerDialog.open, false);
+    assert.equal(requested.length, 0);
+
+    dialogRoot.folder.dispatch('click');
+    await wait(10);
+
+    assert.equal(requested[0], '/');
+    assert.equal(dialogRoot.pickerDialog.open, true);
+    assert.equal(dialogRoot.folder.readOnly, true);
+    assert.equal(dialogRoot.folder.value, '');
+    assert.equal(dialogRoot.picker.up.disabled, true);
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('影视'));
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('音乐'));
+
+    const videoItem = createElement({
+        tagName: 'div',
+        dataset: { path: '/影视' },
+        attributes: { 'data-picker-item': '' },
+    });
+    dialogRoot.picker.root.dispatch('click', { target: videoItem });
+    assert.equal(dialogRoot.folder.value, '');
+    assert.equal(dialogRoot.picker.selection.textContent, '/影视');
+    assert.equal(dialogRoot.picker.confirm.disabled, false);
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('is-selected'));
+
+    dialogRoot.picker.root.dispatch('click', {
+        target: dialogRoot.picker.confirm,
+    });
+    assert.equal(dialogRoot.folder.value, '/影视');
+    assert.equal(dialogRoot.pickerDialog.open, false);
+    assert.equal(dialogRoot.dialog.open, true);
+
+    dialog.openCreate();
+    dialogRoot.folder.value = '';
+    dialogRoot.folder.dispatch('click');
+    await wait(10);
+    dialogRoot.picker.root.dispatch('click', {
+        target: dialogRoot.picker.selectCurrent,
+    });
+    assert.equal(dialogRoot.picker.selection.textContent, '/');
+    assert.equal(dialogRoot.picker.confirm.disabled, false);
+    dialogRoot.picker.root.dispatch('click', {
+        target: dialogRoot.picker.confirm,
+    });
+    assert.equal(dialogRoot.folder.value, '/');
+    assert.equal(dialogRoot.pickerDialog.open, false);
+    assert.equal(dialogRoot.dialog.open, true);
+
+    dialogRoot.folder.dispatch('click');
+    await wait(10);
+
+    const enterButton = createElement({
+        tagName: 'button',
+        dataset: { pickerAction: 'enter' },
+        attributes: { 'data-picker-action': 'enter' },
+    });
+    videoItem.appendChild(enterButton);
+    dialogRoot.picker.root.dispatch('click', { target: enterButton });
+    await wait(10);
+    assert.equal(requested.at(-1), '/影视');
+    assert.equal(dialogRoot.folder.value, '/');
+    assert.equal(dialogRoot.picker.confirm.disabled, true);
+    assert.ok(dialogRoot.picker.breadcrumbs.innerHTML.includes('根目录'));
+    assert.ok(dialogRoot.picker.breadcrumbs.innerHTML.includes('影视'));
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('国产剧'));
+    assert.equal(dialogRoot.picker.up.disabled, false);
+
+    dialogRoot.picker.filter.value = '国产';
+    dialogRoot.picker.filter.dispatch('input');
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('国产剧'));
+    dialogRoot.picker.filter.value = '不存在';
+    dialogRoot.picker.filter.dispatch('input');
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('没有匹配的子目录'));
+
+    const rootCrumb = createElement({
+        tagName: 'button',
+        dataset: { pickerAction: 'breadcrumb', path: '/' },
+        attributes: {
+            'data-picker-action': 'breadcrumb',
+            'data-path': '/',
+        },
+    });
+    dialogRoot.picker.root.dispatch('click', { target: rootCrumb });
+    await wait(10);
+    assert.equal(requested.at(-1), '/');
+    assert.equal(dialogRoot.folder.value, '/');
+    assert.equal(dialogRoot.picker.filter.value, '');
+
+    await dialog.loadPickerPath('/影视');
+    dialogRoot.picker.root.dispatch('click', { target: dialogRoot.picker.up });
+    await wait(10);
+    assert.equal(requested.at(-1), '/');
+    assert.equal(dialogRoot.picker.confirm.disabled, true);
+
+    const musicItem = createElement({
+        tagName: 'div',
+        dataset: { path: '/音乐' },
+        attributes: { 'data-picker-item': '' },
+    });
+    dialogRoot.picker.root.dispatch('dblclick', { target: musicItem });
+    await wait(10);
+    assert.equal(requested.at(-1), '/音乐');
+    assert.equal(dialogRoot.folder.value, '/');
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('专辑'));
+    dialogRoot.picker.root.dispatch('click', {
+        target: dialogRoot.picker.cancel,
+    });
+    assert.equal(dialogRoot.pickerDialog.open, false);
+    assert.equal(dialogRoot.folder.value, '/');
+    assert.equal(dialogRoot.dialog.open, true);
+
+    dialog.openCreate('/音乐');
+    dialogRoot.folder.dispatch('click');
+    await wait(10);
+    assert.equal(requested.at(-1), '/音乐');
+    assert.equal(dialogRoot.folder.value, '/音乐');
+    assert.equal(dialogRoot.picker.selection.textContent, '/音乐');
+    assert.equal(dialogRoot.picker.confirm.disabled, false);
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('专辑'));
+
+    dialog.openEdit({
+        name: '/影视',
+        alias: '影视库',
+        enabled: true,
+        interval: '1d',
+        offset: 0.1,
+        blacklist: '',
+    });
+    dialogRoot.alias.value = '影视库';
+    dialogRoot.interval.value = '2h';
+    dialogRoot.blacklist.value = '/tmp';
+    dialogRoot.folder.dispatch('click');
+    await wait(10);
+    assert.equal(requested.at(-1), '/影视');
+    assert.equal(dialogRoot.folder.value, '/影视');
+    assert.equal(dialogRoot.folder.readOnly, true);
+    assert.equal(dialogRoot.alias.value, '影视库');
+    assert.equal(dialogRoot.strategyField.hidden, true);
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('国产剧'));
+    dialogRoot.pickerDialog.close('cancel');
+    assert.equal(dialogRoot.pickerDialog.open, false);
+    assert.equal(dialogRoot.dialog.open, true);
+    assert.equal(dialogRoot.alias.value, '影视库');
+    assert.equal(dialogRoot.interval.value, '2h');
+    assert.equal(dialogRoot.blacklist.value, '/tmp');
+
+    dialogRoot.folder.dispatch('click');
+    await wait(10);
+    const aliasBeforeCancel = dialogRoot.alias.value;
+    dialogRoot.pickerDialog.close('cancel');
+    assert.equal(dialogRoot.dialog.open, true);
+    assert.equal(dialogRoot.alias.value, aliasBeforeCancel);
+
+    dialog.openCreate();
+    dialogRoot.folder.dispatch('keydown', { key: 'Enter' });
+    await wait(10);
+    assert.equal(dialogRoot.pickerDialog.open, true);
+    dialogRoot.pickerDialog.close('cancel');
+    dialogRoot.folder.dispatch('keydown', { key: ' ' });
+    await wait(10);
+    assert.equal(dialogRoot.pickerDialog.open, true);
+    dialogRoot.pickerDialog.close('cancel');
+    dialogRoot.folder.value = '';
+    await dialogRoot.form.dispatch('submit');
+    assert.equal(dialogRoot.error.hidden, false);
+    assert.ok(dialogRoot.error.textContent.includes('选择监控目录'));
+    dialog.destroy();
+}
+
+async function testFolderPickerCancellationRetryAndAuthRedirect() {
+    const runtime = createRuntime();
+    const pending = [];
+    runtime.setFetch((url, options) => {
+        const requestedPath = pickerPathFromUrl(url);
+        return new Promise((resolve, reject) => {
+            const entry = {
+                path: requestedPath,
+                resolve,
+                reject,
+                signal: options.signal,
+            };
+            pending.push(entry);
+            options.signal.addEventListener('abort', () => {
+                const error = new Error('aborted');
+                error.name = 'AbortError';
+                reject(error);
+            });
+        });
+    });
+
+    const dialogRoot = createFolderDialogRoot('monitor', { withPicker: true });
+    const dialog = new runtime.app.FolderDialog('monitor', { root: dialogRoot.root });
+    dialog.openCreate();
+    dialogRoot.folder.dispatch('click');
+    await wait(0);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].path, '/');
+
+    dialog.loadPickerPath('/slow');
+    await wait(0);
+    assert.equal(pending[0].signal.aborted, true);
+    assert.equal(pending[1].path, '/slow');
+
+    dialog.loadPickerPath('/fast');
+    await wait(0);
+    assert.equal(pending[1].signal.aborted, true);
+    pending[2].resolve(pickerResponse('/fast'));
+    await wait(10);
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('快速目录'));
+
+    pending[1].resolve(pickerResponse('/slow'));
+    await wait(10);
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('快速目录'));
+    assert.equal(dialogRoot.picker.list.innerHTML.includes('慢速目录'), false);
+
+    let attempts = 0;
+    runtime.setFetch(() => {
+        attempts += 1;
+        if (attempts === 1) {
+            return Promise.resolve(
+                jsonResponse({ status: 'error', message: '上游存储服务响应超时' }, 504),
+            );
+        }
+        return Promise.resolve(pickerResponse('/'));
+    });
+    await dialog.loadPickerPath('/error');
+    assert.equal(dialogRoot.picker.error.hidden, false);
+    assert.ok(dialogRoot.picker.errorText.textContent.includes('超时'));
+    dialogRoot.picker.root.dispatch('click', { target: dialogRoot.picker.retry });
+    await wait(10);
+    assert.equal(attempts, 2);
+    assert.equal(dialogRoot.picker.error.hidden, true);
+    assert.ok(dialogRoot.picker.list.innerHTML.includes('影视'));
+
+    runtime.setFetch(() =>
+        Promise.resolve({
+            ok: true,
+            status: 200,
+            redirected: true,
+            url: 'http://localhost/auth/login/',
+        }),
+    );
+    await dialog.loadPickerPath('/private');
+    assert.equal(runtime.assignedUrl, 'http://localhost/auth/login/');
+    assert.equal(dialogRoot.picker.error.hidden, true);
+
+    runtime.setFetch((url, options) => {
+        const requestedPath = pickerPathFromUrl(url);
+        return new Promise((resolve, reject) => {
+            pending.push({
+                path: requestedPath,
+                resolve,
+                reject,
+                signal: options.signal,
+            });
+            options.signal.addEventListener('abort', () => {
+                const error = new Error('aborted');
+                error.name = 'AbortError';
+                reject(error);
+            });
+        });
+    });
+    dialog.openCreate();
+    dialogRoot.folder.dispatch('click');
+    await wait(0);
+    const pendingCount = pending.length;
+    dialogRoot.pickerDialog.close('cancel');
+    assert.equal(pending[pendingCount - 1].signal.aborted, true);
+    assert.equal(dialogRoot.dialog.open, true);
+    dialog.destroy();
+}
+
 async function testFilesPaginationAndPjaxRemount() {
     const runtime = createRuntime();
     const names = Array.from({ length: 105 }, (_, index) =>
@@ -882,6 +1389,8 @@ async function main() {
     await testMonitorPaginationAndDelete();
     await testMonitorAliasRendering();
     await testFolderDialogAliasLifecycle();
+    await testFolderPickerNavigationAndSelection();
+    await testFolderPickerCancellationRetryAndAuthRedirect();
     await testFilesPaginationAndPjaxRemount();
     console.log('table pagination runtime tests: ok');
 }

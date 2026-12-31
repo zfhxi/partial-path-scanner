@@ -45,6 +45,32 @@ function createHarness(options = {}) {
     let fetchImpl = () => Promise.reject(new Error('fetch was not configured'));
     let assignedUrl = null;
     let currentLocation = new URL(initialUrl);
+    const navItems = ['monitor', 'files', 'logs'].map((name, index) => ({
+        dataset: { nav: name },
+        offsetTop: index * 56,
+        offsetHeight: 56,
+        classList: createClassList(),
+        attributes: {},
+        setAttribute(attribute, value) {
+            this.attributes[attribute] = String(value);
+        },
+        removeAttribute(attribute) {
+            delete this.attributes[attribute];
+        },
+    }));
+    const notch = {
+        style: { transition: '', transform: '', height: '' },
+        offsetHeight: 56,
+        classList: createClassList(),
+    };
+    const sidebarNav = {
+        querySelector(selector) {
+            return selector === '.nav-notch' ? notch : null;
+        },
+        querySelectorAll(selector) {
+            return selector === '.nav-item' ? navItems : [];
+        },
+    };
 
     function makeMain(page) {
         return {
@@ -128,6 +154,7 @@ function createHarness(options = {}) {
         },
         getElementById(id) {
             if (id === 'pjax-progress') return progress;
+            if (id === 'sidebar-nav') return sidebarNav;
             return null;
         },
         querySelector(selector) {
@@ -241,6 +268,9 @@ function createHarness(options = {}) {
         get windowListeners() {
             return windowListeners;
         },
+        get navItems() {
+            return navItems;
+        },
         setFetch(nextFetch) {
             fetchImpl = nextFetch;
         },
@@ -248,6 +278,10 @@ function createHarness(options = {}) {
             (documentListeners.get('DOMContentLoaded') || []).forEach((handler) => handler());
         },
     };
+}
+
+function wait(milliseconds) {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
 function makeLink(rawHref, attributes = {}) {
@@ -297,11 +331,19 @@ async function testRouteGuards() {
     const { isEligibleLink, isPjaxPageUrl, isAuthUrl, isDownloadUrl, pageNameForUrl } =
         harness.app.pjax;
 
-    assert.equal(isEligibleLink(makeLink('/files/115open/Public/'), { button: 0 }), true);
-    assert.equal(isEligibleLink(makeLink('/logs/'), { button: 0 }), true);
+    assert.equal(
+        isEligibleLink(
+            makeLink('/?page=files&path=%2F115open%2FPublic'),
+            { button: 0 },
+        ),
+        true,
+    );
+    assert.equal(isEligibleLink(makeLink('/?page=logs'), { button: 0 }), true);
+    assert.equal(isEligibleLink(makeLink('/?page=monitor'), { button: 0 }), true);
     assert.equal(isEligibleLink(makeLink('/'), { button: 0 }), true);
     assert.equal(isEligibleLink(makeLink('https://example.test/files/'), { button: 0 }), false);
     assert.equal(isEligibleLink(makeLink('/auth/login/'), { button: 0 }), false);
+    assert.equal(isEligibleLink(makeLink('/?page=login'), { button: 0 }), false);
     assert.equal(isEligibleLink(makeLink('/logs/download/'), { button: 0 }), false);
     assert.equal(isEligibleLink(makeLink('/files/foo/', { 'data-no-pjax': '' }), { button: 0 }), false);
     assert.equal(isEligibleLink(makeLink('/files/foo/', { download: '' }), { button: 0 }), false);
@@ -313,15 +355,29 @@ async function testRouteGuards() {
     assert.equal(isEligibleLink(makeLink('/files/foo/'), { button: 0, shiftKey: true }), false);
     assert.equal(isEligibleLink(makeLink('/files/foo/'), { button: 0, altKey: true }), false);
 
-    assert.equal(isPjaxPageUrl(new URL('http://localhost/files/foo/')), true);
-    assert.equal(isPjaxPageUrl(new URL('http://localhost/logs/')), true);
+    assert.equal(
+        isPjaxPageUrl(new URL('http://localhost/?page=files&path=%2Ffoo')),
+        true,
+    );
+    assert.equal(isPjaxPageUrl(new URL('http://localhost/?page=logs')), true);
     assert.equal(isPjaxPageUrl(new URL('http://localhost/')), true);
     assert.equal(isPjaxPageUrl(new URL('http://localhost/auth/login/')), false);
+    assert.equal(isPjaxPageUrl(new URL('http://localhost/?page=login')), false);
+    assert.equal(isPjaxPageUrl(new URL('http://localhost/?page=unknown')), false);
     assert.equal(isPjaxPageUrl(new URL('http://localhost/logs/download/')), false);
     assert.equal(isPjaxPageUrl(new URL('http://localhost/logs/content/')), false);
     assert.equal(isPjaxPageUrl(new URL('https://example.test/files/')), false);
     assert.equal(isAuthUrl(new URL('http://localhost/auth/login/')), true);
+    assert.equal(isAuthUrl(new URL('http://localhost/?page=login')), true);
     assert.equal(isDownloadUrl(new URL('http://localhost/logs/download/')), true);
+    assert.equal(
+        pageNameForUrl(new URL('http://localhost/?page=files&path=%2F115open')),
+        'files',
+    );
+    assert.equal(pageNameForUrl(new URL('http://localhost/?page=logs')), 'logs');
+    assert.equal(pageNameForUrl(new URL('http://localhost/?page=monitor')), 'monitor');
+    assert.equal(pageNameForUrl(new URL('http://localhost/')), 'monitor');
+    assert.equal(pageNameForUrl(new URL('http://localhost/?page=login')), null);
     assert.equal(pageNameForUrl(new URL('http://localhost/files/115open/')), 'files');
 }
 
@@ -356,11 +412,11 @@ async function testAbortAndLifecycle() {
                 });
             });
         }
-        return Promise.resolve(htmlResponse('http://localhost/logs/', 'logs'));
+        return Promise.resolve(htmlResponse('http://localhost/?page=logs', 'logs'));
     });
 
-    const first = harness.app.pjax.navigate('/files/');
-    const second = harness.app.pjax.navigate('/logs/');
+    const first = harness.app.pjax.navigate('/?page=files');
+    const second = harness.app.pjax.navigate('/?page=logs');
     const [firstResult, secondResult] = await Promise.all([first, second]);
 
     assert.equal(firstSignal.aborted, true);
@@ -369,7 +425,7 @@ async function testAbortAndLifecycle() {
     assert.deepEqual(events, ['monitor:mount', 'monitor:unmount', 'logs:mount']);
     assert.equal(harness.currentMain.dataset.page, 'logs');
     assert.equal(harness.document.title, 'logs · 局部扫描');
-    assert.equal(harness.location.href, 'http://localhost/logs/');
+    assert.equal(harness.location.href, 'http://localhost/?page=logs');
     assert.equal(harness.historyEntries.some((entry) => entry.method === 'pushState'), true);
 }
 
@@ -383,7 +439,7 @@ async function testLoginRedirectFallback() {
     harness.fireDomReady();
     harness.setFetch(() =>
         Promise.resolve(
-            htmlResponse('http://localhost/auth/login/', 'login', {
+            htmlResponse('http://localhost/?page=login', 'login', {
                 redirected: true,
                 html:
                     '<!doctype html><html><body><div class="app-frame app-frame--auth">' +
@@ -392,10 +448,10 @@ async function testLoginRedirectFallback() {
         ),
     );
 
-    const result = await harness.app.pjax.navigate('/files/');
+    const result = await harness.app.pjax.navigate('/?page=files');
 
     assert.equal(result, false);
-    assert.equal(harness.assignedUrl, 'http://localhost/auth/login/');
+    assert.equal(harness.assignedUrl, 'http://localhost/?page=login');
     assert.equal(harness.currentMain.dataset.page, 'monitor');
     assert.deepEqual(events, ['monitor:mount']);
 }
@@ -408,19 +464,113 @@ async function testNon2xxKeepsCurrentPage() {
     });
     harness.fireDomReady();
     harness.setFetch(() =>
-        Promise.resolve(htmlResponse('http://localhost/files/', 'files', { status: 504 })),
+        Promise.resolve(
+            htmlResponse('http://localhost/?page=files&path=%2Fbroken', 'files', {
+                status: 504,
+            }),
+        ),
     );
 
-    const result = await harness.app.pjax.navigate('/files/');
+    const result = await harness.app.pjax.navigate('/?page=files&path=%2Fbroken');
 
     assert.equal(result, false);
     assert.equal(harness.currentMain.dataset.page, 'monitor');
     assert.equal(harness.assignedUrl, null);
 }
 
+async function testQueryOnlyNavigationAndSidebar() {
+    const harness = createHarness();
+    harness.app.registerPage('monitor', { mount() {}, unmount() {} });
+    harness.app.registerPage('files', { mount() {}, unmount() {} });
+    harness.app.registerPage('logs', { mount() {}, unmount() {} });
+    harness.fireDomReady();
+
+    const requested = [];
+    harness.setFetch((url) => {
+        requested.push(String(url));
+        const target = new URL(url);
+        const page = target.searchParams.get('page') || 'monitor';
+        return Promise.resolve(htmlResponse(target.href, page));
+    });
+
+    await harness.app.pjax.navigate('/?page=files&path=%2F115open');
+    assert.equal(
+        harness.location.href,
+        'http://localhost/?page=files&path=%2F115open',
+    );
+    assert.equal(
+        harness.navItems.find((item) => item.classList.contains('is-active')).dataset.nav,
+        'files',
+    );
+
+    await harness.app.pjax.navigate('/?page=files&path=%2F115open%2FPublic');
+    assert.equal(requested.length, 2);
+    assert.equal(
+        harness.location.href,
+        'http://localhost/?page=files&path=%2F115open%2FPublic',
+    );
+    assert.equal(harness.currentMain.dataset.page, 'files');
+    assert.equal(
+        harness.historyEntries.filter((entry) => entry.method === 'pushState').length,
+        2,
+    );
+
+    await harness.app.pjax.navigate('/?page=logs');
+    assert.equal(
+        harness.navItems.find((item) => item.classList.contains('is-active')).dataset.nav,
+        'logs',
+    );
+    assert.equal(harness.currentMain.dataset.page, 'logs');
+}
+
+async function testQueryPopStateRefetchesAndSyncsSidebar() {
+    const harness = createHarness({
+        initialUrl: 'http://localhost/?page=files&path=%2F115open',
+        initialPage: 'files',
+    });
+    harness.app.registerPage('monitor', { mount() {}, unmount() {} });
+    harness.app.registerPage('files', { mount() {}, unmount() {} });
+    harness.app.registerPage('logs', { mount() {}, unmount() {} });
+    harness.fireDomReady();
+
+    const requested = [];
+    harness.setFetch((url) => {
+        requested.push(String(url));
+        const target = new URL(url);
+        const page = target.searchParams.get('page') || 'monitor';
+        return Promise.resolve(htmlResponse(target.href, page));
+    });
+    const popstate = harness.windowListeners.get('popstate')[0];
+
+    harness.location.href = 'http://localhost/?page=logs';
+    popstate({ state: null });
+    await wait(10);
+
+    assert.equal(requested.at(-1), 'http://localhost/?page=logs');
+    assert.equal(harness.currentMain.dataset.page, 'logs');
+    assert.equal(
+        harness.navItems.find((item) => item.classList.contains('is-active')).dataset.nav,
+        'logs',
+    );
+
+    harness.location.href = 'http://localhost/?page=files&path=%2F115open%2FPublic';
+    popstate({ state: null });
+    await wait(10);
+
+    assert.equal(
+        requested.at(-1),
+        'http://localhost/?page=files&path=%2F115open%2FPublic',
+    );
+    assert.equal(harness.currentMain.dataset.page, 'files');
+    assert.equal(
+        harness.navItems.find((item) => item.classList.contains('is-active')).dataset.nav,
+        'files',
+    );
+}
+
 function testHashPopStateDoesNotRefetch() {
     const harness = createHarness({
-        initialUrl: 'http://localhost/files/foo/',
+        initialUrl: 'http://localhost/?page=files&path=%2Ffoo',
         initialPage: 'files',
     });
     harness.app.registerPage('files', {
@@ -435,7 +585,7 @@ function testHashPopStateDoesNotRefetch() {
         return Promise.reject(new Error('hash navigation should not fetch'));
     });
     const popstate = harness.windowListeners.get('popstate')[0];
-    harness.location.href = 'http://localhost/files/foo/#section';
+    harness.location.href = 'http://localhost/?page=files&path=%2Ffoo#section';
     popstate({ state: null });
 
     assert.equal(fetchCount, 0);
@@ -446,6 +596,8 @@ async function main() {
     await testAbortAndLifecycle();
     await testLoginRedirectFallback();
     await testNon2xxKeepsCurrentPage();
+    await testQueryOnlyNavigationAndSidebar();
+    await testQueryPopStateRefetchesAndSyncsSidebar();
     testHashPopStateDoesNotRefetch();
     console.log('pjax runtime tests: ok');
 }

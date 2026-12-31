@@ -25,6 +25,16 @@ class StorageUpstreamError(RuntimeError):
     """Raised when an upstream storage RPC fails."""
 
 
+STORAGE_UPSTREAM_ERRORS = (
+    StorageTimeoutError,
+    StorageUpstreamError,
+    TimeoutError,
+    grpc.RpcError,
+    grpc.FutureTimeoutError,
+    OSError,
+)
+
+
 def find_grpc_error(exc):
     seen = set()
     current = exc
@@ -34,6 +44,33 @@ def find_grpc_error(exc):
         seen.add(id(current))
         current = getattr(current, '__cause__', None) or getattr(current, '__context__', None)
     return None
+
+
+def is_storage_timeout_error(exc):
+    rpc_error = find_grpc_error(exc)
+    if isinstance(exc, (StorageTimeoutError, TimeoutError, grpc.FutureTimeoutError)):
+        return True
+    if rpc_error is not None:
+        try:
+            return rpc_error.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+        except Exception:
+            return False
+    return getattr(exc, 'errno', None) == errno.ETIMEDOUT
+
+
+def metadata_is_directory(storage_client, metadata, path):
+    if metadata is None:
+        return False
+    preferred_key = {
+        'clouddrive2': 'isDirectory',
+        'openlist': 'is_dir',
+    }.get(getattr(storage_client, 'provider', None))
+    if preferred_key and preferred_key in metadata:
+        return bool(metadata[preferred_key])
+    for key in ('isDirectory', 'is_dir', 'isdir'):
+        if key in metadata:
+            return bool(metadata[key])
+    return bool(storage_client.is_dir(path))
 
 
 def _rpc_status_name(rpc_error):

@@ -306,6 +306,24 @@
             throw new Error('网络连接失败，请检查服务是否正在运行');
         }
 
+        if (response.redirected && response.url) {
+            let finalUrl = null;
+            try {
+                finalUrl = new URL(response.url, window.location.href);
+            } catch (error) {
+                finalUrl = null;
+            }
+            if (finalUrl && isAuthUrl(finalUrl)) {
+                if (typeof window.location.assign === 'function') {
+                    window.location.assign(finalUrl.href);
+                }
+                const error = new Error('登录已过期，正在跳转登录页');
+                error.name = 'AuthRedirectError';
+                error.isAuthRedirect = true;
+                throw error;
+            }
+        }
+
         const contentType = response.headers.get('content-type') || '';
         let payload = null;
         if (contentType.includes('application/json')) {
@@ -465,10 +483,33 @@
             this.controller = new AbortController();
             this.destroyed = false;
             this.focusTimer = null;
+            this.pickerController = null;
+            this.picker = null;
+            this.pickerDialog = null;
+            this.pickerPath = '/';
+            this.pickerParent = null;
+            this.pickerBreadcrumbs = [];
+            this.pickerDirs = [];
+            this.pickerSelectedPath = '';
+            this.pickerRequestPath = '/';
+            this.pickerLoading = false;
+            this.pickerError = '';
             this._handleSubmit = (event) => this.submit(event);
             this._handleClose = () => {
                 this.editingFolder = null;
                 if (this.aliasInput) this.aliasInput.value = '';
+                this.closePicker('cancel');
+                this.cancelPickerRequest();
+            };
+            this._handleFolderTrigger = () => this.openPicker();
+            this._handleFolderTriggerKeydown = (event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                this.openPicker();
+            };
+            this._handlePickerClose = () => {
+                this.cancelPickerRequest();
+                this.updatePickerButtons(false);
             };
 
             const container = options.root || document;
@@ -489,18 +530,71 @@
             this.submitButton = container.querySelector(`#${prefix}-folder-submit`);
             this.editingFolder = null;
 
+            this.pickerDialog = container.querySelector(
+                `#${prefix}-folder-picker-dialog`,
+            );
+            this.picker = this.pickerDialog
+                ? this.pickerDialog.querySelector('[data-folder-picker]')
+                : null;
+            if (this.picker) {
+                this.pickerBreadcrumbsElement = this.picker.querySelector(
+                    '[data-picker-breadcrumbs]',
+                );
+                this.pickerList = this.picker.querySelector('[data-picker-list]');
+                this.pickerErrorElement = this.picker.querySelector('[data-picker-error]');
+                this.pickerErrorText = this.picker.querySelector('[data-picker-error-text]');
+                this.pickerFilter = this.picker.querySelector('[data-picker-filter]');
+                this.pickerUp = this.picker.querySelector('[data-picker-action="up"]');
+                this.pickerSelectCurrent = this.picker.querySelector(
+                    '[data-picker-action="select-current"]',
+                );
+                this.pickerRefresh = this.picker.querySelector('[data-picker-action="refresh"]');
+                this.pickerConfirm = this.picker.querySelector(
+                    '[data-picker-action="confirm"]',
+                );
+                this.pickerCancel = this.picker.querySelector(
+                    '[data-picker-action="cancel"]',
+                );
+                this.pickerSelection = this.picker.querySelector(
+                    '[data-picker-selection]',
+                );
+                this._handlePickerClick = (event) => this.handlePickerClick(event);
+                this._handlePickerDoubleClick = (event) =>
+                    this.handlePickerDoubleClick(event);
+                this._handlePickerKeydown = (event) => this.handlePickerKeydown(event);
+                this._handlePickerFilter = () => this.renderPickerList();
+                this.picker.addEventListener('click', this._handlePickerClick);
+                this.picker.addEventListener('dblclick', this._handlePickerDoubleClick);
+                this.picker.addEventListener('keydown', this._handlePickerKeydown);
+                if (this.pickerFilter) {
+                    this.pickerFilter.addEventListener('input', this._handlePickerFilter);
+                }
+            }
+
+            if (this.folderInput) {
+                this.folderInput.addEventListener('click', this._handleFolderTrigger);
+                this.folderInput.addEventListener('keydown', this._handleFolderTriggerKeydown);
+            }
             this.form.addEventListener('submit', this._handleSubmit);
             this.dialog.addEventListener('close', this._handleClose);
+            if (this.pickerDialog) {
+                this.pickerDialog.addEventListener('close', this._handlePickerClose);
+            }
         }
 
         reset() {
+            if (this.pickerDialog && this.pickerDialog.open) {
+                this.pickerDialog.close('cancel');
+            }
             this.form.reset();
             this.enabledInput.checked = true;
+            this.folderInput.value = '';
             if (this.aliasInput) this.aliasInput.value = '';
             this.errorElement.hidden = true;
             this.errorElement.textContent = '';
-            this.folderInput.readOnly = false;
+            this.folderInput.readOnly = true;
             if (this.strategyField) this.strategyField.hidden = false;
+            this.resetPickerState();
         }
 
         focusFolderInput() {
@@ -515,7 +609,8 @@
             this.reset();
             this.editingFolder = null;
             this.title.textContent = '添加监控目录';
-            if (folder) this.folderInput.value = folder;
+            const targetPath = String(folder || '').trim();
+            if (targetPath) this.folderInput.value = targetPath;
             this.dialog.showModal();
             this.focusFolderInput();
         }
@@ -536,6 +631,377 @@
             this.focusFolderInput();
         }
 
+        openPicker() {
+            if (!this.pickerDialog || this.destroyed) return;
+            if (this.pickerDialog.open) return;
+            const targetPath = this.folderInput.value.trim();
+            this.resetPickerState();
+            this.pickerDialog.showModal();
+            this.loadPickerPath(targetPath || '/', {
+                selectTarget: Boolean(targetPath),
+            });
+        }
+
+        closePicker(returnValue = 'cancel') {
+            this.cancelPickerRequest();
+            if (this.pickerDialog && this.pickerDialog.open) {
+                this.pickerDialog.close(returnValue);
+                return;
+            }
+            this.updatePickerButtons(false);
+        }
+
+        confirmPicker() {
+            const selected = this.pickerSelectedPath.trim();
+            if (!selected) return;
+            this.folderInput.value = selected;
+            this.errorElement.hidden = true;
+            this.errorElement.textContent = '';
+            this.closePicker('confirm');
+        }
+
+        cancelPickerRequest() {
+            if (this.pickerController) {
+                this.pickerController.abort();
+                this.pickerController = null;
+            }
+            this.pickerLoading = false;
+        }
+
+        resetPickerState() {
+            this.cancelPickerRequest();
+            this.pickerPath = '/';
+            this.pickerParent = null;
+            this.pickerBreadcrumbs = [];
+            this.pickerDirs = [];
+            this.pickerSelectedPath = '';
+            this.pickerRequestPath = '/';
+            this.pickerLoading = false;
+            this.pickerError = '';
+            if (this.pickerFilter) this.pickerFilter.value = '';
+            if (this.pickerBreadcrumbsElement) this.pickerBreadcrumbsElement.innerHTML = '';
+            if (this.pickerList) {
+                this.pickerList.innerHTML = `
+                    <div class="folder-picker__state">
+                        <span class="spinner"></span>
+                        <span>正在加载目录…</span>
+                    </div>
+                `;
+            }
+            if (this.pickerErrorElement) this.pickerErrorElement.hidden = true;
+            if (this.pickerErrorText) this.pickerErrorText.textContent = '';
+            this.updatePickerButtons(true);
+        }
+
+        updatePickerButtons(busy = this.pickerLoading) {
+            if (this.pickerUp) {
+                this.pickerUp.disabled = busy || !this.pickerParent;
+            }
+            if (this.pickerSelectCurrent) {
+                this.pickerSelectCurrent.disabled = busy || !this.pickerPath;
+            }
+            if (this.pickerRefresh) {
+                this.pickerRefresh.disabled = busy;
+            }
+            if (this.pickerConfirm) {
+                this.pickerConfirm.disabled = busy || !this.pickerSelectedPath;
+            }
+            if (this.pickerSelection) {
+                this.pickerSelection.textContent = this.pickerSelectedPath
+                    ? this.pickerSelectedPath
+                    : '尚未选择';
+            }
+        }
+
+        renderPickerLoading() {
+            if (!this.picker) return;
+            if (this.pickerBreadcrumbsElement) this.pickerBreadcrumbsElement.innerHTML = '';
+            if (this.pickerList) {
+                this.pickerList.innerHTML = `
+                    <div class="folder-picker__state">
+                        <span class="spinner"></span>
+                        <span>正在加载目录…</span>
+                    </div>
+                `;
+            }
+            if (this.pickerErrorElement) this.pickerErrorElement.hidden = true;
+            if (this.pickerErrorText) this.pickerErrorText.textContent = '';
+            this.updatePickerButtons(true);
+        }
+
+        renderPickerBreadcrumbs() {
+            if (!this.pickerBreadcrumbsElement) return;
+            this.pickerBreadcrumbsElement.innerHTML = this.pickerBreadcrumbs
+                .map((crumb, index) => {
+                    const name = escapeHtml(crumb.name);
+                    const path = escapeHtml(crumb.path);
+                    const current = index === this.pickerBreadcrumbs.length - 1
+                        ? ' aria-current="page"'
+                        : '';
+                    const selected = crumb.path === this.pickerSelectedPath
+                        ? ' is-selected'
+                        : '';
+                    const button = `
+                        <button type="button" class="folder-picker__crumb${selected}"
+                            data-picker-action="breadcrumb" data-path="${path}"${current}>
+                            ${name}
+                        </button>
+                    `;
+                    return index
+                        ? `<span class="folder-picker__sep" aria-hidden="true">/</span>${button}`
+                        : button;
+                })
+                .join('');
+        }
+
+        renderPickerList() {
+            if (!this.pickerList || this.pickerLoading) return;
+            if (!this.pickerDirs.length) {
+                this.pickerList.innerHTML = `
+                    <div class="folder-picker__state">
+                        当前目录下无子目录，可直接点击上方“选择当前目录”
+                    </div>
+                `;
+                return;
+            }
+            const query = this.pickerFilter
+                ? this.pickerFilter.value.trim().toLowerCase()
+                : '';
+            const dirs = this.pickerDirs.filter(
+                (dir) => !query || String(dir.name || '').toLowerCase().includes(query),
+            );
+            if (!dirs.length) {
+                this.pickerList.innerHTML = `
+                    <div class="folder-picker__state">没有匹配的子目录</div>
+                `;
+                return;
+            }
+            this.pickerList.innerHTML = dirs
+                .map((dir) => {
+                    const name = escapeHtml(dir.name);
+                    const path = escapeHtml(dir.path);
+                    const selected = this.pickerSelectedPath === dir.path;
+                    return `
+                        <div class="folder-picker__item${selected ? ' is-selected' : ''}"
+                            role="option" tabindex="0" aria-selected="${selected ? 'true' : 'false'}"
+                            data-picker-item data-path="${path}">
+                            <span class="folder-picker__item-icon" aria-hidden="true">
+                                <svg class="icon"><use href="#icon-folder"></use></svg>
+                            </span>
+                            <span class="folder-picker__item-name" title="${name}">${name}</span>
+                            <button type="button" class="folder-picker__enter"
+                                data-picker-action="enter" aria-label="进入 ${name}">进入</button>
+                        </div>
+                    `;
+                })
+                .join('');
+        }
+
+        renderPicker() {
+            if (!this.picker) return;
+            this.renderPickerBreadcrumbs();
+            this.renderPickerList();
+            if (this.pickerErrorElement) this.pickerErrorElement.hidden = true;
+            if (this.pickerErrorText) this.pickerErrorText.textContent = '';
+            this.updatePickerButtons(false);
+        }
+
+        renderPickerError() {
+            if (!this.picker) return;
+            if (this.pickerBreadcrumbsElement) this.pickerBreadcrumbsElement.innerHTML = '';
+            if (this.pickerList) {
+                this.pickerList.innerHTML = `
+                    <div class="folder-picker__state">目录加载失败，请重试</div>
+                `;
+            }
+            if (this.pickerErrorText) {
+                this.pickerErrorText.textContent = this.pickerError || '目录加载失败，请稍后重试';
+            }
+            if (this.pickerErrorElement) this.pickerErrorElement.hidden = false;
+            this.updatePickerButtons(false);
+        }
+
+        async loadPickerPath(path, options = {}) {
+            if (!this.picker || this.destroyed) return;
+            const requestedPath = String(path || '/').trim() || '/';
+            const {
+                selectTarget = false,
+                preserveFilter = false,
+                preserveSelection = false,
+            } = options;
+            if (this.pickerController) this.pickerController.abort();
+            const controller = new AbortController();
+            this.pickerController = controller;
+            this.pickerRequestPath = requestedPath;
+            this.pickerPath = requestedPath;
+            this.pickerParent = null;
+            this.pickerBreadcrumbs = [];
+            this.pickerDirs = [];
+            if (!preserveSelection) this.pickerSelectedPath = '';
+            this.pickerLoading = true;
+            this.pickerError = '';
+            if (!preserveFilter && this.pickerFilter) {
+                this.pickerFilter.value = '';
+            }
+            this.renderPickerLoading();
+
+            try {
+                const result = await api(
+                    `/monitor/dirs/?path=${encodeURIComponent(requestedPath)}`,
+                    { signal: controller.signal },
+                );
+                if (this.destroyed || this.pickerController !== controller) return;
+                if (!result || result.status !== 'success' || !result.data) {
+                    throw new Error('目录数据格式无效');
+                }
+                const data = result.data;
+                this.pickerPath = data.path || requestedPath;
+                this.pickerParent = data.parent || null;
+                this.pickerBreadcrumbs = Array.isArray(data.breadcrumbs)
+                    ? data.breadcrumbs
+                    : [];
+                this.pickerDirs = Array.isArray(data.dirs) ? data.dirs : [];
+                this.pickerLoading = false;
+                this.renderPicker();
+                if (selectTarget) {
+                    this.selectPickerPath(this.pickerPath);
+                } else {
+                    this.updatePickerButtons(false);
+                }
+            } catch (error) {
+                if (
+                    isAbortError(error) ||
+                    this.destroyed ||
+                    this.pickerController !== controller ||
+                    error.isAuthRedirect
+                ) {
+                    return;
+                }
+                this.pickerError = error.message || '目录加载失败，请稍后重试';
+                this.pickerLoading = false;
+                this.renderPickerError();
+            } finally {
+                if (this.pickerController === controller) {
+                    this.pickerController = null;
+                    this.pickerLoading = false;
+                }
+            }
+        }
+
+        selectPickerPath(path) {
+            const selected = String(path || '').trim();
+            if (!selected) return;
+            this.pickerSelectedPath = selected;
+            this.renderPickerBreadcrumbs();
+            this.updatePickerButtons(false);
+            const items = this.pickerList
+                ? Array.from(this.pickerList.querySelectorAll('[data-picker-item]'))
+                : [];
+            if (!items.length) {
+                this.renderPickerList();
+                return;
+            }
+            items.forEach((item) => {
+                const itemPath =
+                    (item.dataset && item.dataset.path) ||
+                    (typeof item.getAttribute === 'function'
+                        ? item.getAttribute('data-path')
+                        : '');
+                const isSelected = itemPath === selected;
+                if (item.classList && typeof item.classList.toggle === 'function') {
+                    item.classList.toggle('is-selected', isSelected);
+                }
+                if (typeof item.setAttribute === 'function') {
+                    item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+                }
+            });
+        }
+
+        handlePickerClick(event) {
+            const target =
+                event.target && typeof event.target.closest === 'function' ? event.target : null;
+            if (!target) return;
+            const actionElement = target.closest('[data-picker-action]');
+            if (actionElement) {
+                const action =
+                    actionElement.dataset.pickerAction ||
+                    actionElement.getAttribute('data-picker-action');
+                if (action === 'up') {
+                    if (this.pickerParent) {
+                        this.loadPickerPath(this.pickerParent);
+                    }
+                    return;
+                }
+                if (action === 'select-current') {
+                    this.selectPickerPath(this.pickerPath);
+                    return;
+                }
+                if (action === 'refresh') {
+                    this.loadPickerPath(this.pickerPath, {
+                        preserveFilter: true,
+                        preserveSelection: true,
+                    });
+                    return;
+                }
+                if (action === 'retry') {
+                    this.loadPickerPath(this.pickerRequestPath || this.pickerPath, {
+                        preserveFilter: true,
+                        preserveSelection: true,
+                    });
+                    return;
+                }
+                if (action === 'breadcrumb') {
+                    const path =
+                        actionElement.dataset.path || actionElement.getAttribute('data-path');
+                    if (path) this.loadPickerPath(path);
+                    return;
+                }
+                if (action === 'enter') {
+                    const item = actionElement.closest('[data-picker-item]');
+                    const path = item
+                        ? item.dataset.path || item.getAttribute('data-path')
+                        : '';
+                    if (path) this.loadPickerPath(path);
+                    return;
+                }
+                if (action === 'confirm') {
+                    this.confirmPicker();
+                    return;
+                }
+                if (action === 'cancel') {
+                    this.closePicker('cancel');
+                    return;
+                }
+            }
+            const item = target.closest('[data-picker-item]');
+            if (item) {
+                const path = item.dataset.path || item.getAttribute('data-path');
+                if (path) this.selectPickerPath(path);
+            }
+        }
+
+        handlePickerDoubleClick(event) {
+            const target =
+                event.target && typeof event.target.closest === 'function' ? event.target : null;
+            if (!target || target.closest('[data-picker-action="enter"]')) return;
+            const item = target.closest('[data-picker-item]');
+            if (!item) return;
+            const path = item.dataset.path || item.getAttribute('data-path');
+            if (path) this.loadPickerPath(path);
+        }
+
+        handlePickerKeydown(event) {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            const target =
+                event.target && typeof event.target.closest === 'function' ? event.target : null;
+            if (!target || target.closest('input, button')) return;
+            const item = target.closest('[data-picker-item]');
+            if (!item) return;
+            event.preventDefault();
+            const path = item.dataset.path || item.getAttribute('data-path');
+            if (path) this.selectPickerPath(path);
+        }
+
         showError(message) {
             this.errorElement.textContent = message;
             this.errorElement.hidden = false;
@@ -543,9 +1009,12 @@
 
         async submit(event) {
             event.preventDefault();
-            if (this.destroyed || !this.form.reportValidity()) return;
-
             const folder = this.folderInput.value.trim();
+            if (!folder) {
+                this.showError('请先点击监控目录输入框，在目录选择窗口中选择监控目录');
+                return;
+            }
+            if (this.destroyed || !this.form.reportValidity()) return;
             const payload = {
                 folder: this.editingFolder || folder,
                 alias: this.aliasInput ? this.aliasInput.value.trim() : '',
@@ -587,7 +1056,27 @@
             if (this.destroyed) return;
             this.destroyed = true;
             window.clearTimeout(this.focusTimer);
+            this.cancelPickerRequest();
             this.controller.abort();
+            if (this.folderInput) {
+                this.folderInput.removeEventListener('click', this._handleFolderTrigger);
+                this.folderInput.removeEventListener(
+                    'keydown',
+                    this._handleFolderTriggerKeydown,
+                );
+            }
+            if (this.picker) {
+                this.picker.removeEventListener('click', this._handlePickerClick);
+                this.picker.removeEventListener('dblclick', this._handlePickerDoubleClick);
+                this.picker.removeEventListener('keydown', this._handlePickerKeydown);
+                if (this.pickerFilter) {
+                    this.pickerFilter.removeEventListener('input', this._handlePickerFilter);
+                }
+            }
+            if (this.pickerDialog) {
+                this.pickerDialog.removeEventListener('close', this._handlePickerClose);
+                if (this.pickerDialog.open) this.pickerDialog.close('cancel');
+            }
             if (this.form) this.form.removeEventListener('submit', this._handleSubmit);
             if (this.dialog) {
                 this.dialog.removeEventListener('close', this._handleClose);
@@ -640,7 +1129,8 @@
 
     function isAuthUrl(url) {
         const path = normalizedPath(url);
-        return path === '/auth' || path.startsWith('/auth/');
+        if (path === '/auth' || path.startsWith('/auth/')) return true;
+        return path === '/' && url.searchParams.get('page') === 'login';
     }
 
     function isDownloadUrl(url) {
@@ -650,7 +1140,10 @@
 
     function pageNameForUrl(url) {
         const path = normalizedPath(url);
-        if (path === '/') return 'monitor';
+        if (path === '/') {
+            const page = url.searchParams.get('page') || 'monitor';
+            return ['monitor', 'files', 'logs'].includes(page) ? page : null;
+        }
         if (path === '/files' || path.startsWith('/files/')) return 'files';
         if (path === '/logs') return 'logs';
         return null;

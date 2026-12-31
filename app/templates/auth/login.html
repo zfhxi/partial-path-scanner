@@ -39,7 +39,7 @@
             <p>使用配置文件中的管理员账号继续。</p>
         </div>
         {% include 'message.html' %}
-        <form class="auth-form" method="post" id="login-form">
+        <form class="auth-form" method="post" action="{{ url_for('auth.login') }}" id="login-form">
             <label class="form-field">
                 <span class="form-label">用户名</span>
                 <span class="input-shell">

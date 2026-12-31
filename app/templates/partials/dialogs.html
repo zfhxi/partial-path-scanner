@@ -17,12 +17,14 @@
         <div class="form-grid">
             <label class="form-field form-field--full">
                 <span class="form-label">监控目录</span>
-                <span class="input-shell">
+                <span class="input-shell input-shell--readonly folder-trigger-shell">
                     <svg class="icon"><use href="#icon-folder"></use></svg>
-                    <input id="{{ prefix }}-folder" name="folder" type="text" autocomplete="off"
-                        placeholder="/115/Public/影视" required>
+                    <input class="folder-trigger" id="{{ prefix }}-folder" name="folder" type="text"
+                        autocomplete="off" placeholder="点击选择 CloudDrive / OpenList 目录"
+                        aria-haspopup="dialog" aria-controls="{{ prefix }}-folder-picker-dialog"
+                        required readonly>
                 </span>
-                <small>填写 CloudDrive / OpenList 中的绝对路径</small>
+                <small>点击输入框在目录选择窗口中浏览并选择 CloudDrive / OpenList 目录</small>
             </label>
 
             <label class="form-field form-field--full">
@@ -94,6 +96,70 @@
             <button type="submit" class="btn btn-primary" id="{{ prefix }}-folder-submit">保存目录</button>
         </div>
     </form>
+</dialog>
+
+<dialog class="app-dialog app-dialog--picker" id="{{ prefix }}-folder-picker-dialog"
+    aria-labelledby="{{ prefix }}-folder-picker-title">
+    <div class="dialog-card dialog-card--picker">
+        <div class="dialog-heading">
+            <span class="dialog-icon">
+                <svg class="icon"><use href="#icon-folder"></use></svg>
+            </span>
+            <div>
+                <p class="eyebrow">云端目录</p>
+                <h2 id="{{ prefix }}-folder-picker-title">选择监控目录</h2>
+            </div>
+            <button type="button" class="icon-button dialog-close" data-dialog-close aria-label="关闭目录选择器">
+                <svg class="icon"><use href="#icon-x"></use></svg>
+            </button>
+        </div>
+
+        <div class="folder-picker" data-folder-picker>
+            <div class="folder-picker__head">
+                <span class="form-label">浏览目录</span>
+                <small>单击选中，双击或点击“进入”浏览子目录</small>
+            </div>
+            <div class="folder-picker__toolbar">
+                <button type="button" class="btn btn-ghost btn--sm" data-picker-action="up" disabled>
+                    返回上级
+                </button>
+                <button type="button" class="btn btn-secondary btn--sm" data-picker-action="select-current" disabled>
+                    选择当前目录
+                </button>
+                <button type="button" class="btn btn-ghost btn--sm" data-picker-action="refresh">
+                    <svg class="icon"><use href="#icon-refresh"></use></svg>
+                    刷新
+                </button>
+                <label class="folder-picker__filter">
+                    <svg class="icon"><use href="#icon-search"></use></svg>
+                    <input type="search" data-picker-filter placeholder="筛选当前层目录" autocomplete="off">
+                </label>
+            </div>
+            <nav class="folder-picker__breadcrumbs" data-picker-breadcrumbs aria-label="目录位置"></nav>
+            <div class="folder-picker__list" data-picker-list role="listbox" aria-label="子目录列表">
+                <div class="folder-picker__state">
+                    <span class="spinner"></span>
+                    <span>正在加载目录…</span>
+                </div>
+            </div>
+            <div class="folder-picker__error" data-picker-error hidden>
+                <span data-picker-error-text></span>
+                <button type="button" class="btn btn-secondary btn--sm" data-picker-action="retry">
+                    重试
+                </button>
+            </div>
+            <div class="folder-picker__footer">
+                <div class="folder-picker__selection">
+                    <span class="form-label">已选择目录</span>
+                    <code data-picker-selection>尚未选择</code>
+                </div>
+                <div class="dialog-actions">
+                    <button type="button" class="btn btn-secondary" data-picker-action="cancel">取消</button>
+                    <button type="button" class="btn btn-primary" data-picker-action="confirm" disabled>确定</button>
+                </div>
+            </div>
+        </div>
+    </div>
 </dialog>
 {% endmacro %}
 

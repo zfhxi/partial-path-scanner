@@ -104,7 +104,7 @@ class FilesViewTest(unittest.TestCase):
         test_app = Flask(__name__)
         test_app.config['SCHEDULER_DEFAULT_INTERVAL'] = '1d'
         redis = redis or FakeRedis()
-        with test_app.test_request_context('/files/'):
+        with test_app.test_request_context('/?page=files'):
             with patch.object(files_module, 'storage_client', storage):
                 with patch.object(files_module, 'redis_db', redis):
                     with patch.object(
@@ -115,7 +115,7 @@ class FilesViewTest(unittest.TestCase):
                             **kwargs,
                         },
                     ):
-                        return files_module.files.__wrapped__(path)
+                        return files_module.render_files(path)
 
     def _assert_http_error(self, path, storage, expected_code):
         with self.assertRaises(HTTPException) as context:
@@ -132,6 +132,9 @@ class FilesViewTest(unittest.TestCase):
         login_manager.init_app(test_app)
         login_manager.user_loader(lambda user_id: FakeUser(user_id))
         test_app.register_blueprint(files_module.files_bp)
+        from app.views import index as index_module
+
+        test_app.register_blueprint(index_module.index_bp)
         client = test_app.test_client()
         with client.session_transaction() as session:
             session['_user_id'] = 'tester'
@@ -139,7 +142,10 @@ class FilesViewTest(unittest.TestCase):
         with patch.object(files_module, 'storage_client', storage):
             with patch.object(files_module, 'redis_db', FakeRedis()):
                 with patch.object(files_module, 'render_template', return_value='ok'):
-                    return client.get(path)
+                    return client.get(
+                        '/',
+                        query_string={'page': 'files', 'path': path},
+                    )
 
     def _render_files_template(self, **context):
         test_app = Flask(
@@ -161,15 +167,15 @@ class FilesViewTest(unittest.TestCase):
             return render_template('files/files.html', **context)
 
     def test_files_link_normalizes_root_and_missing_leading_slash(self):
-        self.assertEqual(files_module._files_link('/'), '/files/')
-        self.assertEqual(files_module._files_link(''), '/files/')
+        self.assertEqual(files_module._files_link('/'), '/?page=files')
+        self.assertEqual(files_module._files_link(''), '/?page=files')
         self.assertEqual(
             files_module._files_link('115open/Public'),
-            '/files/115open/Public/',
+            '/?page=files&path=%2F115open%2FPublic',
         )
         self.assertEqual(
             files_module._files_link('/115open//Public/'),
-            '/files/115open/Public/',
+            '/?page=files&path=%2F115open%2FPublic',
         )
         self.assertNotIn('//', files_module._files_link('/115open/Public'))
 
@@ -179,7 +185,7 @@ class FilesViewTest(unittest.TestCase):
             list_result=[],
         )
         root_result = self._call_files('/', root_storage)
-        self.assertEqual(root_result['path_unit_links'], [('主页', '/files/')])
+        self.assertEqual(root_result['path_unit_links'], [('主页', '/?page=files')])
 
         nested_path = '/115open/Public/短剧'
         storage = FakeStorage(
@@ -191,14 +197,18 @@ class FilesViewTest(unittest.TestCase):
         self.assertEqual(
             result['path_unit_links'],
             [
-                ('主页', '/files/'),
-                ('115open', '/files/115open/'),
-                ('Public', '/files/115open/Public/'),
-                ('短剧', f'/files/115open/Public/{quote("短剧")}/'),
+                ('主页', '/?page=files'),
+                ('115open', '/?page=files&path=%2F115open'),
+                ('Public', '/?page=files&path=%2F115open%2FPublic'),
+                (
+                    '短剧',
+                    '/?page=files&path='
+                    + quote('/115open/Public/短剧', safe=''),
+                ),
             ],
         )
         for _, link in result['path_unit_links']:
-            self.assertTrue(link.startswith('/files/'))
+            self.assertTrue(link.startswith('/?page=files'))
             self.assertNotIn('//', link)
 
     def test_breadcrumb_and_child_links_encode_special_characters(self):
@@ -220,11 +230,14 @@ class FilesViewTest(unittest.TestCase):
 
         self.assertEqual(
             result['path_unit_links'][-1],
-            ('短剧 第1集', f'/files{quote(parent_path, safe="/")}/'),
+            (
+                '短剧 第1集',
+                '/?page=files&path=' + quote(parent_path, safe=''),
+            ),
         )
         self.assertEqual(
             result['files'][0]['link'],
-            f'/files{quote(child_path, safe="/")}/',
+            '/?page=files&path=' + quote(child_path, safe=''),
         )
         self.assertNotIn('//', result['files'][0]['link'])
 
@@ -294,10 +307,14 @@ class FilesViewTest(unittest.TestCase):
     def test_rendered_template_contains_breadcrumb_href_and_time_titles(self):
         html = self._render_files_template(
             path_unit_links=[
-                ('主页', '/files/'),
-                ('115open', '/files/115open/'),
-                ('Public', '/files/115open/Public/'),
-                ('短剧', '/files/115open/Public/%E7%9F%AD%E5%89%A7/'),
+                ('主页', '/?page=files'),
+                ('115open', '/?page=files&path=%2F115open'),
+                ('Public', '/?page=files&path=%2F115open%2FPublic'),
+                (
+                    '短剧',
+                    '/?page=files&path='
+                    '%2F115open%2FPublic%2F%E7%9F%AD%E5%89%A7',
+                ),
             ],
             req_path='/115open/Public/短剧',
             files=[
@@ -310,7 +327,8 @@ class FilesViewTest(unittest.TestCase):
                     'dbtime': '26/12/30 03:15',
                     'dbtime_title': '2026-12-30 03:15:55',
                     'need_update': False,
-                    'link': '/files/115open/Public/%E7%9F%AD%E5%89%A7/movie.mkv/',
+                    'link': '/?page=files&path='
+                    '%2F115open%2FPublic%2F%E7%9F%AD%E5%89%A7%2Fmovie.mkv',
                     'sort_index': '1',
                 }
             ],
@@ -318,7 +336,7 @@ class FilesViewTest(unittest.TestCase):
             scheduler_default_interval='1d',
         )
 
-        self.assertIn('href="/files/115open/Public/"', html)
+        self.assertIn('href="/?page=files&amp;path=%2F115open%2FPublic"', html)
         self.assertIn('title="2026-12-30 03:15:55"', html)
         self.assertIn('>26/12/30 03:15</td>', html)
 
@@ -436,7 +454,7 @@ class FilesViewTest(unittest.TestCase):
     def test_flask_route_returns_504_page(self):
         storage = FakeStorage(attr_error=TimeoutError('slow upstream'))
 
-        response = self._route_response('/files/root/', storage)
+        response = self._route_response('/root', storage)
 
         self.assertEqual(response.status_code, 504)
         self.assertIn('上游存储服务响应超时', response.get_data(as_text=True))
@@ -446,7 +464,7 @@ class FilesViewTest(unittest.TestCase):
             attr_error=FakeRpcError(grpc.StatusCode.UNAVAILABLE)
         )
 
-        response = self._route_response('/files/root/', storage)
+        response = self._route_response('/root', storage)
 
         self.assertEqual(response.status_code, 502)
         self.assertIn('上游存储服务请求失败', response.get_data(as_text=True))

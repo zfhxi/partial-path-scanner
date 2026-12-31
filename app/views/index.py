@@ -1,9 +1,9 @@
 import os
 
-from flask import Blueprint, current_app, jsonify, render_template, request
-from flask_login import login_required
+from flask import Blueprint, abort, current_app, jsonify, render_template, request
+from flask_login import current_user
 
-from app.extensions import fc_handler, storage_client, redis_db, limiter
+from app.extensions import fc_handler, storage_client, redis_db, limiter, login_manager
 from app.tasks import async_filechange_to_other_device
 from app.utils import getLogger, manual_scan_dest_pathlist, manual_scan_deleted_pathlist
 
@@ -12,10 +12,32 @@ index_bp = Blueprint('index_bp', __name__, url_prefix='/')
 
 
 @index_bp.route('/', methods=['GET'])
-@login_required
 def index():
+    page = request.args.get('page', 'monitor')
+    if page == 'login':
+        from app.views.auth import login
+
+        return login()
+    if page not in {'monitor', 'files', 'logs'}:
+        abort(404)
+    if not current_user.is_authenticated:
+        return login_manager.unauthorized()
+
+    if page == 'files':
+        from app.views.files import render_files
+
+        return render_files(request.args.get('path', '/'))
+    if page == 'logs':
+        from app.views.logs import render_logs_page
+
+        return render_logs_page()
+
     scheduler_default_interval = current_app.config['SCHEDULER_DEFAULT_INTERVAL']
-    return render_template('monitor/index.html', scheduler_default_interval=scheduler_default_interval)
+    return render_template(
+        'monitor/index.html',
+        scheduler_default_interval=scheduler_default_interval,
+        sidebar_active='monitor',
+    )
 
 
 def _register_change(

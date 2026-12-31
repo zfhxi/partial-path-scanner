@@ -1,3 +1,4 @@
+import posixpath
 from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, request
@@ -17,6 +18,11 @@ from app.utils import (
     validate_mtime_payload,
     validate_scan_payload,
 )
+from app.utils.extra_extensions import (
+    STORAGE_UPSTREAM_ERRORS,
+    is_storage_timeout_error,
+    metadata_is_directory,
+)
 from ._helpers import api_error, api_success
 
 monitor_bp = Blueprint('monitor', __name__, url_prefix='/monitor')
@@ -30,6 +36,53 @@ def _record(folder):
 def _record_alias(record):
     value = getattr(record, 'alias', '') or ''
     return value.strip() if isinstance(value, str) else ''
+
+
+def _normalize_cloud_path(raw_path):
+    value = '' if raw_path is None else str(raw_path).strip()
+    if '\x00' in value:
+        raise ValidationError('path 包含非法字符')
+    segments = []
+    for segment in value.split('/'):
+        if segment in ('', '.'):
+            continue
+        if segment == '..':
+            raise ValidationError('path 不能包含 .. 路径穿越')
+        segments.append(segment)
+    return '/' + '/'.join(segments) if segments else '/'
+
+
+def _dir_breadcrumbs(path):
+    breadcrumbs = [{'name': '根目录', 'path': '/'}]
+    current = ''
+    for segment in path.split('/'):
+        if not segment:
+            continue
+        current = f'{current}/{segment}' if current else f'/{segment}'
+        breadcrumbs.append({'name': segment, 'path': current})
+    return breadcrumbs
+
+
+def _is_missing_path_error(exc):
+    return isinstance(exc, (FileNotFoundError, NotADirectoryError))
+
+
+def _dir_storage_error(exc, path):
+    if _is_missing_path_error(exc):
+        return api_error('目录不存在或不是目录', 404)
+    if is_storage_timeout_error(exc):
+        logger.warning(
+            "监控目录浏览上游请求超时：path=%s error=%s",
+            path,
+            type(exc).__name__,
+        )
+        return api_error('上游存储服务响应超时，请稍后重试', 504)
+    logger.error(
+        "监控目录浏览上游请求失败：path=%s error=%s",
+        path,
+        type(exc).__name__,
+    )
+    return api_error('上游存储服务请求失败，请稍后重试', 502)
 
 
 def _schedule_mtime_task(strategy, folder, blacklist):
@@ -233,6 +286,67 @@ def monitored_folder_list():
         )
     folders.sort(key=lambda item: item['sort_index'])
     return jsonify(folders)
+
+
+@monitor_bp.route('/dirs/', methods=['GET'])
+@login_required
+def monitored_folder_dirs():
+    try:
+        path = _normalize_cloud_path(request.args.get('path', '/'))
+    except ValidationError as exc:
+        return api_error(str(exc), 400)
+
+    try:
+        metadata = storage_client.attr(path)
+    except STORAGE_UPSTREAM_ERRORS as exc:
+        return _dir_storage_error(exc, path)
+    if not metadata:
+        return api_error('目录不存在或不是目录', 404)
+
+    try:
+        is_directory = metadata_is_directory(storage_client, metadata, path)
+    except STORAGE_UPSTREAM_ERRORS as exc:
+        return _dir_storage_error(exc, path)
+    if not is_directory:
+        return api_error('目录不存在或不是目录', 404)
+
+    try:
+        metadata_list = storage_client.listdir_attr(path) or []
+    except STORAGE_UPSTREAM_ERRORS as exc:
+        return _dir_storage_error(exc, path)
+
+    dirs = []
+    for entry in metadata_list:
+        if entry is None or not hasattr(entry, 'get'):
+            continue
+        name = entry.get('name')
+        if not isinstance(name, str) or not name:
+            continue
+        child_path = entry.get('path') or posixpath.join(path, name)
+        try:
+            child_path = _normalize_cloud_path(child_path)
+        except ValidationError:
+            continue
+        try:
+            child_is_dir = metadata_is_directory(storage_client, entry, child_path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except STORAGE_UPSTREAM_ERRORS as exc:
+            return _dir_storage_error(exc, child_path)
+        if child_is_dir:
+            dirs.append({'name': name, 'path': child_path})
+
+    sorted_names = sort_list_by_pinyin([item['name'] for item in dirs])
+    order = {name: index for index, name in enumerate(sorted_names)}
+    dirs.sort(key=lambda item: order[item['name']])
+
+    data = {
+        'path': path,
+        'parent': None if path == '/' else (posixpath.dirname(path) or '/'),
+        'breadcrumbs': _dir_breadcrumbs(path),
+        'dirs': dirs,
+    }
+    return api_success('目录读取成功', data=data)
 
 
 @monitor_bp.route('/scan/', methods=['POST'])

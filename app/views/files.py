@@ -2,59 +2,39 @@ import errno
 import posixpath
 from urllib.parse import quote
 
-import grpc
-from flask import Blueprint, abort, current_app, render_template
-from flask_login import login_required
+from flask import Blueprint, abort, current_app, redirect, render_template
 from redis.exceptions import RedisError
 
 from app.extensions import redis_db, storage_client
 from app.utils import getLogger, sort_list_mixedversion, timestamp_to_file_datetime
 from app.utils.extra_extensions import (
-    StorageTimeoutError,
-    StorageUpstreamError,
+    STORAGE_UPSTREAM_ERRORS,
     find_grpc_error,
+    is_storage_timeout_error,
+    metadata_is_directory,
 )
 
 logger = getLogger(__name__)
 files_bp = Blueprint('files', __name__, url_prefix='/files')
-_UPSTREAM_ERRORS = (
-    StorageTimeoutError,
-    StorageUpstreamError,
-    TimeoutError,
-    grpc.RpcError,
-    grpc.FutureTimeoutError,
-    OSError,
-)
+_UPSTREAM_ERRORS = STORAGE_UPSTREAM_ERRORS
 
 
-def _normalize_path(raw_path):
-    normalized = posixpath.normpath('/' + str(raw_path or '').lstrip('/'))
+def _normalize_path(raw_path, *, reject_parent=False):
+    raw_value = str(raw_path or '/')
+    if '\x00' in raw_value:
+        abort(400, description='目录路径无效')
+    if reject_parent and '..' in raw_value.split('/'):
+        abort(400, description='目录路径不能包含上级目录标记')
+    normalized = posixpath.normpath('/' + raw_value.lstrip('/'))
     return normalized if normalized.startswith('/') else f'/{normalized}'
 
 
 def _metadata_is_dir(metadata, path):
-    preferred_key = {
-        'clouddrive2': 'isDirectory',
-        'openlist': 'is_dir',
-    }.get(getattr(storage_client, 'provider', None))
-    if preferred_key and preferred_key in metadata:
-        return bool(metadata[preferred_key])
-    for key in ('isDirectory', 'is_dir', 'isdir'):
-        if key in metadata:
-            return bool(metadata[key])
-    return storage_client.is_dir(path)
+    return metadata_is_directory(storage_client, metadata, path)
 
 
 def _is_timeout_exception(exc):
-    rpc_error = find_grpc_error(exc)
-    if isinstance(exc, (StorageTimeoutError, TimeoutError, grpc.FutureTimeoutError)):
-        return True
-    if rpc_error is not None:
-        try:
-            return rpc_error.code() == grpc.StatusCode.DEADLINE_EXCEEDED
-        except Exception:
-            return False
-    return getattr(exc, 'errno', None) == errno.ETIMEDOUT
+    return is_storage_timeout_error(exc)
 
 
 def _abort_storage_error(exc, req_path):
@@ -67,8 +47,7 @@ def _abort_storage_error(exc, req_path):
         raise exc
     is_timeout = _is_timeout_exception(exc)
     if (
-        not isinstance(exc, (StorageTimeoutError, StorageUpstreamError, TimeoutError, grpc.RpcError))
-        and not isinstance(exc, grpc.FutureTimeoutError)
+        not isinstance(exc, STORAGE_UPSTREAM_ERRORS)
         and not is_timeout
         and find_grpc_error(exc) is None
     ):
@@ -91,15 +70,12 @@ def _abort_storage_error(exc, req_path):
 def _files_link(path):
     normalized = _normalize_path(path)
     if normalized == '/':
-        return '/files/'
-    return f'/files{quote(normalized, safe="/")}/'
+        return '/?page=files'
+    return f'/?page=files&path={quote(normalized, safe="")}'
 
 
-@files_bp.route('/', defaults={'req_path': '/'})
-@files_bp.route('/<path:req_path>/')
-@login_required
-def files(req_path):
-    req_path = _normalize_path(req_path)
+def render_files(raw_path, sidebar_active='files'):
+    req_path = _normalize_path(raw_path, reject_parent=True)
     try:
         metadata = storage_client.attr(req_path)
     except FileNotFoundError:
@@ -181,7 +157,7 @@ def files(req_path):
 
     entries.sort(key=lambda entry: entry['sort_index'])
     path_units = [unit for unit in req_path.split('/') if unit]
-    path_unit_links = [('主页', '/files/')]
+    path_unit_links = [('主页', _files_link('/'))]
     current_path = ''
     for unit in path_units:
         current_path = posixpath.join(current_path, unit)
@@ -194,4 +170,12 @@ def files(req_path):
         files=entries,
         counts=(dir_count, file_count, dir_count + file_count),
         scheduler_default_interval=current_app.config['SCHEDULER_DEFAULT_INTERVAL'],
+        sidebar_active=sidebar_active,
     )
+
+
+@files_bp.route('/', defaults={'req_path': '/'})
+@files_bp.route('/<path:req_path>/')
+def files(req_path):
+    normalized = _normalize_path(req_path, reject_parent=True)
+    return redirect(_files_link(normalized), code=302)

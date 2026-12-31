@@ -1,5 +1,5 @@
 <aside class="sidebar">
-    <a class="brand" href="/" aria-label="局部扫描首页">
+    <a class="brand" href="{{ url_for('index_bp.index', page='monitor') }}" aria-label="局部扫描首页">
         <span class="brand__mark" aria-hidden="true">
             <svg viewBox="0 0 24 24">
                 <path d="M4 18L8 6h3l-4 12z"></path>
@@ -19,19 +19,19 @@
     <nav class="sidebar__nav" id="sidebar-nav" aria-label="主导航">
         <span class="nav-notch" aria-hidden="true"></span>
         <a class="nav-item {{ 'is-active' if sidebar_active == 'monitor' else '' }}" data-nav="monitor"
-            href="{{ url_for('index_bp.index') }}" {% if sidebar_active == 'monitor' %}aria-current="page"{% endif %}>
+            href="{{ url_for('index_bp.index', page='monitor') }}" {% if sidebar_active == 'monitor' %}aria-current="page"{% endif %}>
             <svg class="icon"><use href="#icon-monitor"></use></svg>
             <span>定时监控</span>
             <i class="nav-item__dot" aria-hidden="true"></i>
         </a>
         <a class="nav-item {{ 'is-active' if sidebar_active == 'files' else '' }}" data-nav="files"
-            href="{{ url_for('files.files') }}" {% if sidebar_active == 'files' %}aria-current="page"{% endif %}>
+            href="{{ url_for('index_bp.index', page='files') }}" {% if sidebar_active == 'files' %}aria-current="page"{% endif %}>
             <svg class="icon"><use href="#icon-folder"></use></svg>
             <span>目录浏览</span>
             <i class="nav-item__dot" aria-hidden="true"></i>
         </a>
         <a class="nav-item {{ 'is-active' if sidebar_active == 'logs' else '' }}" data-nav="logs"
-            href="{{ url_for('logs.logs_index') }}" {% if sidebar_active == 'logs' %}aria-current="page"{% endif %}>
+            href="{{ url_for('index_bp.index', page='logs') }}" {% if sidebar_active == 'logs' %}aria-current="page"{% endif %}>
             <svg class="icon"><use href="#icon-logs"></use></svg>
             <span>运行日志</span>
             <i class="nav-item__dot" aria-hidden="true"></i>

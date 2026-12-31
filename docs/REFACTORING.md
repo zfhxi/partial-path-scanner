@@ -49,6 +49,7 @@
    - 主菜单、目录面包屑、子目录链接和刷新按钮通过原生 PJAX 局部替换 `.main-panel`，侧边栏、凹槽、Toast 和 SVG Sprite 保持常驻；
    - 点击新导航项时，先在同一 DOM 内更新激活态，再通过 `transform` / `height` 过渡把凹槽滑到新选项，随后异步加载目标页面；
    - 使用 `AbortController` 丢弃过期的并发响应，并以 `response.url` 写入 `history.pushState`，同时支持 `popstate` 前进 / 后退和登录过期整页兜底；
+   - 三个工作台页面统一使用 `/?page=monitor`、`/?page=files`、`/?page=logs`；目录页通过 `path` 查询参数区分层级。PJAX 的同页判断、历史记录、侧边栏高亮与 `popstate` 均同时比较 `pathname` 和 `search`，因此同一 `/` 路径下的不同 `page` / `path` 仍能正确局部切换并重置分页；
    - 页面脚本通过 `App.registerPage(name, { mount, unmount })` 管理轮询、请求、监听器和弹窗生命周期；
    - 支持 `prefers-reduced-motion`，减少动效偏好用户会关闭过渡动画；
    - 窗口尺寸变化时重新测量，窄屏下退化为普通白色胶囊选中态。
@@ -59,7 +60,7 @@
 
 - 由服务端 DataTables 改为原生 JS 拉取 `/monitor/list/` 并渲染。
 - 新增统计卡片、搜索筛选、状态开关、空状态、加载状态和错误状态。
-- 添加 / 编辑共用同一个 `<dialog>` 表单，删除、扫描、启停均使用统一确认弹窗与 Toast 提示。
+- 添加 / 编辑共用同一个 `<dialog>` 表单，删除、扫描、启停均使用统一确认弹窗与 Toast 提示；监控目录输入框只读，点击或按 `Enter` / `Space` 后打开独立的二级云端目录选择对话框，主表单中的别名、间隔、黑名单等字段不会因二级弹窗取消或关闭而丢失；
 - 表格使用固定高度的垂直滚动区、吸顶表头和固定列宽，长路径、黑名单与时间文本以省略号展示并保留 `title`；分页支持 `10 / 20 / 50 / 全部`，默认 `10`，偏好保存到 `pps.monitor.pageSize`。
 
 #### 目录浏览
@@ -120,10 +121,10 @@
 ### 2. 路由与蓝图收拢
 
 - `monitor.py` 只保留监控目录 CRUD、扫描和 mtime 任务接口，不再重复渲染首页。
-- `index.py` 只保留工作台页面与 `/file_notify` Webhook。
-- `files.py` 只负责目录浏览；mtime 任务入口迁入 `monitor.py`。
-- `logs.py` 只保留页面、增量读取和下载三个接口。
-- 删除 `/task_status/<task_id>`、`/index/`、重复的 `/logs/` 视图、`/monitor/` 页面入口和 `/monitor/scan_folder_unconditionally/`。
+- `index.py` 负责 `GET /?page=...` 的页面分发与 `/file_notify` Webhook；未知 `page` 返回 `404`，登录页保留 `/auth/login/` 并额外支持 `/?page=login`。
+- `files.py` 提供可复用的目录渲染函数，负责目录浏览与旧 `/files/...` 到查询 URL 的 `302` 兼容重定向；mtime 任务入口迁入 `monitor.py`。
+- `logs.py` 保留增量读取和下载接口，旧 `/logs/` 页面入口重定向到 `/?page=logs`。
+- 删除 `/task_status/<task_id>`、`/index/`、重复的 `/logs/` 渲染视图、`/monitor/` 页面入口和 `/monitor/scan_folder_unconditionally/`；旧 `/logs/` 仅保留到 `/?page=logs` 的 `302` 兼容入口。
 - 立即扫描统一为 `POST /monitor/scan/`，通过 `force` 区分“提前触发定时任务”和“直接扫描任意路径”。
 
 完整接口表见 [API.md](API.md)。
@@ -177,7 +178,7 @@
 | 文件扩展名过滤大小写不一致 | 统一转为小写比较 |
 | 每次启动都删除全部用户再重新创建，数据库写入与哈希开销固定发生 | 改为同步配置管理员：只清理多余用户，密码变化时才重新哈希 |
 | 旧数据库中的 bcrypt 密码哈希无法直接被 Werkzeug 验证 | `check_password()` 捕获格式不兼容并返回 `False`，启动时自动迁移为新的 scrypt 哈希 |
-| `/logs/` 路由重复注册 | 删除重复视图 |
+| `/logs/` 路由重复注册 | 删除重复渲染视图，仅保留旧入口到 `/?page=logs` 的 `302` 兼容重定向 |
 | APScheduler 自带 HTTP 管理接口由配置开启但业务未使用 | 固定关闭 `SCHEDULER_API_ENABLED`，避免额外暴露面 |
 | CORS 对所有接口放开 | 删除 CORS 扩展，保持同源访问 |
 | 日志 Logger 每次调用都重复添加 Handler | 改为根 Logger 一次配置，按目标文件去重 |

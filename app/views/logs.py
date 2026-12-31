@@ -1,6 +1,6 @@
 import os
 
-from flask import Blueprint, abort, current_app, jsonify, render_template, request, send_file
+from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, send_file, url_for
 from flask_login import login_required
 
 logs_bp = Blueprint('logs', __name__, url_prefix='/logs')
@@ -53,10 +53,13 @@ def _read_log(offset_value):
     return data.decode('utf-8', errors='replace'), next_offset, reset
 
 
+def render_logs_page():
+    return render_template('logs/logs.html', sidebar_active='logs')
+
+
 @logs_bp.route('/', methods=['GET'])
-@login_required
 def logs_index():
-    return render_template('logs/logs.html')
+    return redirect(url_for('index_bp.index', page='logs'), code=302)
 
 
 @logs_bp.route('/content/', methods=['GET'])
