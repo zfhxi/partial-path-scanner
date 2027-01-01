@@ -1,6 +1,6 @@
 import os
 
-from flask import Blueprint, abort, current_app, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, jsonify, render_template, request, send_from_directory
 from flask_login import current_user
 
 from app.extensions import fc_handler, storage_client, redis_db, limiter, login_manager
@@ -9,6 +9,15 @@ from app.utils import getLogger, manual_scan_dest_pathlist, manual_scan_deleted_
 
 logger = getLogger(__name__)
 index_bp = Blueprint('index_bp', __name__, url_prefix='/')
+
+
+@index_bp.route('/favicon.ico', methods=['GET'])
+def favicon():
+    return send_from_directory(
+        current_app.static_folder,
+        'ppscanner.png',
+        mimetype='image/png',
+    )
 
 
 @index_bp.route('/', methods=['GET'])

@@ -278,6 +278,39 @@ class PageRouteTest(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn('/auth/login/', response.headers['Location'])
 
+    def test_favicon_links_are_present_on_workspace_and_login_pages(self):
+        anonymous = self.app.test_client()
+        login_response = anonymous.get('/?page=login')
+        monitor_response = self.client.get('/')
+
+        self.assertEqual(login_response.status_code, 200)
+        self.assertEqual(monitor_response.status_code, 200)
+        for response in (login_response, monitor_response):
+            html = response.get_data(as_text=True)
+            self.assertIn(
+                '<link rel="icon" type="image/png" href="/static/ppscanner.png">',
+                html,
+            )
+            self.assertIn(
+                '<link rel="apple-touch-icon" href="/static/ppscanner.png">',
+                html,
+            )
+
+    def test_favicon_route_serves_png_for_anonymous_and_authenticated_requests(self):
+        expected = (REPO_ROOT / 'app' / 'static' / 'ppscanner.png').read_bytes()
+        anonymous = self.app.test_client()
+
+        for client in (anonymous, self.client):
+            response = client.get('/favicon.ico')
+            try:
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(
+                    response.headers['Content-Type'].startswith('image/png')
+                )
+                self.assertEqual(response.get_data(), expected)
+            finally:
+                response.close()
+
 
 if __name__ == '__main__':
     unittest.main()
