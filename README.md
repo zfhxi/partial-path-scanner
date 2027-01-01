@@ -12,6 +12,12 @@ Partial Path Scanner 是一个面向 Plex、Emby 的轻量 Web 工具。它可�
 - **媒体服务器支持**：支持 Plex、Emby，以及负责生成和清理 `.strm` 的 EmbyStrm 模式。
 - **路径映射**：将存储侧路径映射到媒体服务器容器内路径，支持多条规则并按最长前缀匹配。
 
+<p align="center">
+  <img src="img/monitor.png" width="33%" alt="定时监控">
+  <img src="img/files.png" width="33%" alt="目录浏览">
+  <img src="img/webhook_log.png" width="33%" alt="运行日志">
+</p>
+
 ## 工作流程
 
 ### Webhook 实时扫描（CloudDrive2）
